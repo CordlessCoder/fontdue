@@ -15,7 +15,7 @@ fn safe_scale(scale: f32) -> bool {
 fn safe_offset(offset: f32) -> bool {
     offset == 0.0 || offset >= f32::from_bits((127 - 100) << 23)
 }
-use crate::platform::{abs, as_i32_unchecked, f32x4, floor, half_of, halve, mul_add, recip2};
+use crate::platform::{abs, as_i32_unchecked, floor, half_of, halve, mul_add, recip2};
 use alloc::vec::*;
 use core::iter::FusedIterator;
 use core::marker::PhantomData;
@@ -246,9 +246,9 @@ struct Cells {
     len: usize,
 }
 
-/// Source units to raster space. Scalars, not the `f32x4`s the walk takes: read back from memory
-/// in a `dyn` source's `visit` closure, duplicated lanes are separate loads and separate live
-/// registers.
+/// Source units to raster space, one scalar per value. Upstream kept scale and offset as
+/// four-lane vectors with duplicated lanes; read back from memory in a `dyn` source's `visit`
+/// closure, each duplicated lane is a separate load and a separate live register.
 #[derive(Clone, Copy)]
 struct Place {
     scale_x: f32,
@@ -413,7 +413,7 @@ impl Cells {
     /// `vertical` segment shares x at both ends; any other has `dx` normal.
     #[inline(always)]
     fn segment(self, start: Point, end: Point, dx: f32, dy: f32, vertical: bool) {
-        let coords = f32x4::new(start.x, start.y, end.x, end.y);
+        let coords = [start.x, start.y, end.x, end.y];
         // Whether the segment runs up and left, from the deltas' signs.
         let up = dy.to_bits() >> 31;
         let down = 1 - up;
@@ -423,7 +423,7 @@ impl Cells {
             let left = dx.to_bits() >> 31;
             let right = 1 - left;
             let (tdx, tdy) = recip2(dx, dy);
-            let params = f32x4::new(tdx, tdy, dx, dy);
+            let params = [tdx, tdy, dx, dy];
             let step = [right as i32 - left as i32, down as i32 - up as i32];
             self.m_line(coords, [left, up], step, params);
         }
@@ -522,8 +522,8 @@ impl Cells {
     }
 
     #[inline(always)]
-    fn v_line(self, coords: f32x4, up: u32) {
-        let (x0, y0, _, y1) = coords.copied();
+    fn v_line(self, coords: [f32; 4], up: u32) {
+        let [x0, y0, _, y1] = coords;
         let start_x = index_of(x0);
         let (start_y, end_y, target_y) = span(y0, y1, up);
         let w = self.w;
@@ -549,13 +549,13 @@ impl Cells {
     }
 
     #[inline(always)]
-    fn m_line(self, coords: f32x4, back: [u32; 2], step: [i32; 2], params: f32x4) {
-        let (x0, y0, x1, y1) = coords.copied();
+    fn m_line(self, coords: [f32; 4], back: [u32; 2], step: [i32; 2], params: [f32; 4]) {
+        let [x0, y0, x1, y1] = coords;
         // With the next column and row edge to cross. They are whole numbers, kept as integers so
         // the loop holds two fewer floats; converting one where it is used is exact.
         let (start_x, end_x, mut target_x) = span(x0, x1, back[0]);
         let (start_y, end_y, mut target_y) = span(y0, y1, back[1]);
-        let (tdx, tdy, dx, dy) = params.copied();
+        let [tdx, tdy, dx, dy] = params;
         let [step_x, step_y] = step;
         let mut tmx = tdx * (target_x as f32 - x0);
         let mut tmy = tdy * (target_y as f32 - y0);

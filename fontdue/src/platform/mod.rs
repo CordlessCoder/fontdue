@@ -1,29 +1,20 @@
-// SSE2 is baseline on x86_64 but not on every 32-bit x86 target, and calling its intrinsics where
-// the target does not enable it is undefined behaviour. Such a target gets the scalar forms.
-#[cfg(not(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    target_feature = "sse2",
-    feature = "simd"
-)))]
-mod simd_core;
-#[cfg(not(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    target_feature = "sse2",
-    feature = "simd"
-)))]
-pub use simd_core::*;
-
-#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2", feature = "simd"))]
-mod simd_x86;
-#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2", feature = "simd"))]
-pub use simd_x86::*;
-
 mod float;
 pub use float::*;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `sqrt` against std's, which is correctly rounded, over a stride of every bit pattern. The
+    /// outline flattening depends on it, so a different rounding would move glyphs.
+    #[test]
+    fn platform_sqrt_test() {
+        for bits in (0..=u32::MAX).step_by(4099).chain([0x8000_0000, 0x7f80_0000, 0xff80_0000]) {
+            let x = f32::from_bits(bits);
+            let (got, want) = (sqrt(x), x.sqrt());
+            assert!(got.to_bits() == want.to_bits() || got.is_nan() && want.is_nan(), "{x:e}");
+        }
+    }
 
     #[test]
     fn platform_ceil_test() {

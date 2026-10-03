@@ -1,4 +1,3 @@
-pub use crate::platform::f32x4;
 use crate::platform::{self, abs, atan2, sqrt};
 use crate::{Glyph, OutlineBounds};
 use alloc::vec;
@@ -55,14 +54,10 @@ impl CubeCurve {
     }
 
     fn is_flat(&self, threshold: f32) -> bool {
-        let (d1, d2, d3, d4) = f32x4::new(
-            self.a.distance_squared(self.b),
-            self.b.distance_squared(self.c),
-            self.c.distance_squared(self.d),
-            self.a.distance_squared(self.d),
-        )
-        .sqrt()
-        .copied();
+        let d1 = self.a.distance(self.b);
+        let d2 = self.b.distance(self.c);
+        let d3 = self.c.distance(self.d);
+        let d4 = self.a.distance(self.d);
         (d1 + d2 + d3) < threshold * d4
     }
 
@@ -133,14 +128,9 @@ impl QuadCurve {
     }
 
     fn is_flat(&self, threshold: f32) -> bool {
-        let (d1, d2, d3, _) = f32x4::new(
-            self.a.distance_squared(self.b),
-            self.b.distance_squared(self.c),
-            self.a.distance_squared(self.c),
-            1.0,
-        )
-        .sqrt()
-        .copied();
+        let d1 = self.a.distance(self.b);
+        let d2 = self.b.distance(self.c);
+        let d3 = self.a.distance(self.c);
         (d1 + d2) < threshold * d3
     }
 

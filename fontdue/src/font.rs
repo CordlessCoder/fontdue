@@ -343,11 +343,11 @@ pub(crate) fn metrics_raw_stretched(
         let ymin = top - height;
         // The guarded path's range check, reduced to what can fail below 2^23.
         if !(width >= 0 && height >= 0 && (0.0..=MAX_DIMENSION).contains(&(width as f32 * stretch))) {
-            out_of_range(scale);
+            out_of_range();
         }
         ([xmin, ymin, width, height], offset_x, offset_y)
     } else {
-        outside(scale, &bounds, offset, stretch)
+        outside(&bounds, offset, stretch)
     };
     let metrics = Metrics {
         xmin,
@@ -363,7 +363,7 @@ pub(crate) fn metrics_raw_stretched(
 
 /// `metrics_raw_stretched` for bounds or an offset of 2^22 or more, or NaN.
 #[cold]
-fn outside(scale: f32, bounds: &OutlineBounds, offset: f32, stretch: f32) -> ([i32; 4], f32, f32) {
+fn outside(bounds: &OutlineBounds, offset: f32, stretch: f32) -> ([i32; 4], f32, f32) {
     let top = bounds.ymin + bounds.height;
     let mut offset_x = fract(bounds.xmin + offset);
     let mut offset_y = fract(-top);
@@ -388,7 +388,7 @@ fn outside(scale: f32, bounds: &OutlineBounds, offset: f32, stretch: f32) -> ([i
         && (0.0..=MAX_DIMENSION).contains(&height)
         && (0.0..=MAX_DIMENSION).contains(&(width * stretch)))
     {
-        out_of_range(scale);
+        out_of_range();
     }
     // SAFETY: the range check above bounds all four inside `i32` and rejects NaN.
     let dimensions = unsafe {
@@ -399,8 +399,8 @@ fn outside(scale: f32, bounds: &OutlineBounds, offset: f32, stretch: f32) -> ([i
 
 #[cold]
 #[inline(never)]
-fn out_of_range(scale: f32) -> ! {
-    panic!("px out of range: this glyph at scale {scale} does not fit i32")
+fn out_of_range() -> ! {
+    panic!("px out of range: this glyph does not fit i32")
 }
 
 #[inline(always)]
@@ -675,7 +675,7 @@ mod tests {
                 1.0
             };
             let (metrics, ox, oy) = metrics_raw_stretched(1.0, &info, offset, stretch);
-            let (dimensions, gx, gy) = outside(1.0, &info.bounds, offset, stretch);
+            let (dimensions, gx, gy) = outside(&info.bounds, offset, stretch);
             assert_eq!(
                 [metrics.xmin, metrics.ymin, metrics.width as i32, metrics.height as i32],
                 dimensions,

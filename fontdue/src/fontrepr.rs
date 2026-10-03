@@ -62,7 +62,7 @@ pub trait FontRepr {
         // NaN, an infinity or a negative is cheapest to reject. None of the three has a
         // meaningful raster, and letting one reach `metrics_raw` produces dimensions the raster
         // then trusts while indexing with `get_unchecked_mut`.
-        assert!((0.0..=f32::MAX).contains(&px), "px must be finite and non-negative, got {px}");
+        assert!((0.0..=f32::MAX).contains(&px), "px must be finite and non-negative");
         px / self.units_per_em()
     }
 

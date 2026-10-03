@@ -798,11 +798,23 @@ impl FillRule for EvenOdd {}
 
 mod rule {
     pub trait Rule: Copy {
-        /// Four pixels' coverage, each at most 255, advancing the running total.
+        /// Four pixels' coverage, each at most 255, advancing the running total. `deltas` must
+        /// start on the block grid; see `block_totals`.
         fn block(height: &mut f32, deltas: &[f32; super::BLOCK]) -> [u32; super::BLOCK];
 
-        /// One pixel's coverage, advancing the running total.
-        fn step(height: &mut f32, delta: f32) -> u8;
+        /// `block`'s four bytes packed into a `u32`, the first pixel's lowest.
+        #[inline(always)]
+        fn block_packed(height: &mut f32, deltas: &[f32; super::BLOCK]) -> u32 {
+            let [c0, c1, c2, c3] = Self::block(height, deltas);
+            c0 | c1 << 8 | c2 << 16 | c3 << 24
+        }
+
+        /// The coverage byte for a running total.
+        fn coverage(height: f32) -> u8;
+
+        /// Whether `block` adds the running total one pixel at a time. That order gives the same
+        /// bytes wherever a block starts, so `rows` may start one at a row's first covered pixel.
+        const SERIAL: bool;
     }
 }
 
@@ -828,77 +840,138 @@ pub struct BitmapIter<'r, R: FillRule = NonZero> {
     _rule: PhantomData<R>,
 }
 
-impl NonZero {
-    /// The coverage byte for a running total.
-    #[inline(always)]
-    fn coverage(height: f32) -> u8 {
-        let coverage = abs(height) * 255.9;
-        // The clamp to 255.0 is an integer `min` on the bits, which has no branch. `abs` leaves
-        // `coverage` non-negative or NaN. Non-negative floats order as their bits do, and every NaN
-        // pattern is above 255.0's bits, so a NaN lands on 255.0 as well. That makes the
-        // conversion below total for every input, with no argument about what the geometry can
-        // produce.
-        let coverage = f32::from_bits(coverage.to_bits().min(255f32.to_bits()));
-        // SAFETY: `coverage` is in `[0.0, 255.0]` by the clamp above.
-        unsafe { coverage.to_int_unchecked::<u8>() }
-    }
-}
-
-impl EvenOdd {
-    /// The running total folded into `[0, 1]`: its magnitude mod 2, reflected above 1. Infinite or
-    /// NaN totals give NaN, which `NonZero::coverage` maps to 255.
-    #[inline(always)]
-    fn coverage(height: f32) -> u8 {
-        let c = abs(height);
-        let c = c - 2.0 * floor(c * 0.5);
-        NonZero::coverage(if c > 1.0 {
-            2.0 - c
-        } else {
-            c
-        })
-    }
-}
-
-/// Four pixels through `coverage`. The running total is serial, the four conversions are not.
-/// Written out rather than looped, because at `opt-level = "s"` a loop here is not unrolled, and
-/// the conversions then cannot overlap the next addition.
+/// Four pixels' running totals, added in order one pixel at a time: the order the Xtensa assembly
+/// keeps, and the fewest additions for an in-order core.
+#[cfg(target_arch = "xtensa")]
 #[inline(always)]
-fn portable_block(height: &mut f32, deltas: &[f32; BLOCK], coverage: fn(f32) -> u8) -> [u32; BLOCK] {
-    let h0 = *height + deltas[0];
-    let h1 = h0 + deltas[1];
-    let h2 = h1 + deltas[2];
-    let h3 = h2 + deltas[3];
+fn block_totals(height: &mut f32, d: &[f32; BLOCK]) -> [f32; BLOCK] {
+    let h0 = *height + d[0];
+    let h1 = h0 + d[1];
+    let h2 = h1 + d[2];
+    let h3 = h2 + d[3];
     *height = h3;
-    [h0, h1, h2, h3].map(|h| coverage(h) as u32)
+    [h0, h1, h2, h3]
 }
 
-impl rule::Rule for EvenOdd {
+/// Four pixels' running totals: a prefix sum inside the block, then the total before it added to
+/// each. Only that last addition waits on the previous block, so a wide core overlaps blocks, and
+/// the SIMD form makes the same additions, so every target but Xtensa renders the same bytes.
+///
+/// The grouping changes the rounding, so every consumer keeps to one grid: blocks start at
+/// multiples of four from the raster's first pixel. Zero deltas leave a block's prefix exact up to
+/// its first nonzero delta, which is what lets `rows` skip a run of them.
+#[cfg(not(target_arch = "xtensa"))]
+#[inline(always)]
+fn block_totals(height: &mut f32, d: &[f32; BLOCK]) -> [f32; BLOCK] {
+    let s1 = d[1] + d[0];
+    let s2 = d[2] + d[1];
+    let s3 = d[3] + d[2];
+    let p2 = s2 + d[0];
+    let p3 = s3 + s1;
+    let h = *height;
+    *height = p3 + h;
+    [d[0] + h, s1 + h, p2 + h, p3 + h]
+}
+
+/// `NonZero`'s blocks where the target has SIMD: `block_totals`' additions lane for lane, then the
+/// four conversions at once.
+#[cfg(all(
+    feature = "simd",
+    any(
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            target_feature = "sse2",
+            target_feature = "fxsr"
+        ),
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )
+))]
+mod nonzero {
+    use super::BLOCK;
+    use fearless_simd::{Level, dispatch, f32x4, i32x4, prelude::*, u16x8, u32x4};
+
+    /// Four pixels' coverage, each in `[0, 255]`.
     #[inline(always)]
-    fn block(height: &mut f32, deltas: &[f32; BLOCK]) -> [u32; BLOCK] {
-        portable_block(height, deltas, Self::coverage)
+    fn coverage<S: Simd>(simd: S, height: &mut f32, deltas: &[f32; BLOCK]) -> i32x4<S> {
+        let zero = f32x4::splat(simd, 0.0);
+        let x = f32x4::from_slice(simd, deltas);
+        // [d0, d1 + d0, d2 + d1, d3 + d2]
+        let x = x + zero.slide::<3>(x);
+        // [d0, d1 + d0, (d2 + d1) + d0, (d3 + d2) + (d1 + d0)]
+        let x = x + zero.slide::<2>(x);
+        let x = x + *height;
+        *height = x[3];
+        // `min_precise` takes 255.0 where a lane is NaN, as `NonZero::coverage` does.
+        (x.abs() * 255.9).min_precise(255.0).to_int::<i32x4<S>>()
     }
 
     #[inline(always)]
-    fn step(height: &mut f32, delta: f32) -> u8 {
-        *height += delta;
-        Self::coverage(*height)
+    fn lanes<S: Simd>(simd: S, height: &mut f32, deltas: &[f32; BLOCK]) -> [u32; BLOCK] {
+        let c = coverage(simd, height, deltas);
+        [c[0] as u32, c[1] as u32, c[2] as u32, c[3] as u32]
+    }
+
+    /// Narrowed in the vector: shifting four lanes into place needs per-lane shifts, which SSE2
+    /// lacks, and costs about ten instructions a block without them.
+    #[inline(always)]
+    fn packed<S: Simd>(simd: S, height: &mut f32, deltas: &[f32; BLOCK]) -> u32 {
+        let c = coverage(simd, height, deltas);
+        let words = simd.relaxed_narrow_i32x4(c, c).bitcast::<u16x8<S>>();
+        simd.relaxed_narrow_u16x8(words, words).bitcast::<u32x4<S>>()[0]
+    }
+
+    #[inline(always)]
+    pub(super) fn block(height: &mut f32, deltas: &[f32; BLOCK]) -> [u32; BLOCK] {
+        dispatch!(Level::baseline(), simd => lanes(simd, height, deltas))
+    }
+
+    #[inline(always)]
+    pub(super) fn block_packed(height: &mut f32, deltas: &[f32; BLOCK]) -> u32 {
+        dispatch!(Level::baseline(), simd => packed(simd, height, deltas))
+    }
+}
+
+/// `NonZero`'s blocks without SIMD.
+#[cfg(all(
+    not(target_arch = "xtensa"),
+    not(all(
+        feature = "simd",
+        any(
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                target_feature = "sse2",
+                target_feature = "fxsr"
+            ),
+            all(target_arch = "aarch64", target_feature = "neon"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )
+    ))
+))]
+mod nonzero {
+    use super::{BLOCK, NonZero, block_totals, rule::Rule};
+
+    #[inline(always)]
+    pub(super) fn block(height: &mut f32, deltas: &[f32; BLOCK]) -> [u32; BLOCK] {
+        block_totals(height, deltas).map(|h| NonZero::coverage(h) as u32)
+    }
+
+    #[inline(always)]
+    pub(super) fn block_packed(height: &mut f32, deltas: &[f32; BLOCK]) -> u32 {
+        let [c0, c1, c2, c3] = block(height, deltas);
+        c0 | c1 << 8 | c2 << 16 | c3 << 24
     }
 }
 
 impl rule::Rule for NonZero {
-    #[inline(always)]
-    fn step(height: &mut f32, delta: f32) -> u8 {
-        *height += delta;
-        Self::coverage(*height)
-    }
-
-    /// `portable_block` with `coverage`, hand-scheduled.
+    /// `block_totals` and `coverage`, hand-scheduled.
     #[cfg(target_arch = "xtensa")]
     #[inline(always)]
     fn block(height: &mut f32, deltas: &[f32; BLOCK]) -> [u32; BLOCK] {
         let (c0, c1, c2, c3): (u32, u32, u32, u32);
-        // Same operations per pixel as the portable form, in the same order for the running total,
-        // with each pixel's conversion placed in the stall slots of the next addition.
+        // Same operations per pixel as `block_totals` and `coverage`, in the same order for the
+        // running total, with each pixel's conversion placed in the stall slots of the next
+        // addition.
         // SAFETY: reads the four floats `deltas` points to and nothing else; every result is clamped
         // to 255.0 before `utrunc.s`.
         unsafe {
@@ -953,7 +1026,50 @@ impl rule::Rule for NonZero {
     #[cfg(not(target_arch = "xtensa"))]
     #[inline(always)]
     fn block(height: &mut f32, deltas: &[f32; BLOCK]) -> [u32; BLOCK] {
-        portable_block(height, deltas, Self::coverage)
+        nonzero::block(height, deltas)
+    }
+
+    #[cfg(not(target_arch = "xtensa"))]
+    #[inline(always)]
+    fn block_packed(height: &mut f32, deltas: &[f32; BLOCK]) -> u32 {
+        nonzero::block_packed(height, deltas)
+    }
+
+    const SERIAL: bool = cfg!(target_arch = "xtensa");
+
+    #[inline(always)]
+    fn coverage(height: f32) -> u8 {
+        let coverage = abs(height) * 255.9;
+        // The clamp to 255.0 is an integer `min` on the bits, which has no branch. `abs` leaves
+        // `coverage` non-negative or NaN. Non-negative floats order as their bits do, and every NaN
+        // pattern is above 255.0's bits, so a NaN lands on 255.0 as well. That makes the
+        // conversion below total for every input, with no argument about what the geometry can
+        // produce.
+        let coverage = f32::from_bits(coverage.to_bits().min(255f32.to_bits()));
+        // SAFETY: `coverage` is in `[0.0, 255.0]` by the clamp above.
+        unsafe { coverage.to_int_unchecked::<u8>() }
+    }
+}
+
+impl rule::Rule for EvenOdd {
+    #[inline(always)]
+    fn block(height: &mut f32, deltas: &[f32; BLOCK]) -> [u32; BLOCK] {
+        block_totals(height, deltas).map(|h| Self::coverage(h) as u32)
+    }
+
+    const SERIAL: bool = cfg!(target_arch = "xtensa");
+
+    /// The running total folded into `[0, 1]`: its magnitude mod 2, reflected above 1. Infinite or
+    /// NaN totals give NaN, which `NonZero::coverage` maps to 255.
+    #[inline(always)]
+    fn coverage(height: f32) -> u8 {
+        let c = abs(height);
+        let c = c - 2.0 * floor(c * 0.5);
+        NonZero::coverage(if c > 1.0 {
+            2.0 - c
+        } else {
+            c
+        })
     }
 }
 
@@ -965,22 +1081,116 @@ impl<R: FillRule> BitmapIter<'_, R> {
         // SAFETY: `next` refills only while pixels remain, so `pos < w * h`, and `resize` keeps `a`
         // at `w * h + 3` floats. The four from `pos` are therefore in bounds.
         let deltas = unsafe { &*(self.a.as_ptr().add(self.pos) as *const [f32; BLOCK]) };
-        let [c0, c1, c2, c3] = R::block(&mut self.height, deltas);
-        // Each is at most 255, so the fields do not overlap.
-        self.block = c0 | c1 << 8 | c2 << 16 | c3 << 24;
+        self.block = R::block_packed(&mut self.height, deltas);
         self.pos += BLOCK;
         self.block_left = BLOCK;
     }
 
+    /// Writes the coverage not yet yielded to the start of `out`, four pixels at a time. This is
+    /// the fast way to fill a buffer: `collect` and `extend` go through `next` a byte at a time.
+    /// [`len`](ExactSizeIterator::len) says how many bytes it writes.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is shorter than the pixels that remain.
+    pub fn write_to(mut self, out: &mut [u8]) {
+        let out = &mut out[..self.remaining];
+        let pending = self.block_left.min(out.len());
+        let (head, rest) = out.split_at_mut(pending);
+        for byte in head {
+            *byte = self.block as u8;
+            self.block >>= 8;
+        }
+        let blocks = rest.len() / BLOCK;
+        let deltas = self.a[self.pos..self.pos + blocks * BLOCK].chunks_exact(BLOCK);
+        let mut outs = rest.chunks_exact_mut(BLOCK);
+        for (chunk, out) in deltas.zip(&mut outs) {
+            out.copy_from_slice(&R::block_packed(&mut self.height, chunk.try_into().unwrap()).to_le_bytes());
+        }
+        let tail = outs.into_remainder();
+        if !tail.is_empty() {
+            // The last block reads into the raster's slack, as `next`'s does.
+            let p = self.pos + blocks * BLOCK;
+            let block = R::block_packed(&mut self.height, self.a[p..p + BLOCK].try_into().unwrap());
+            for (byte, c) in tail.iter_mut().zip(block.to_le_bytes()) {
+                *byte = c;
+            }
+        }
+    }
+
     /// The coverage not yet yielded, a row at a time, for callers that blend spans rather than
     /// single pixels. For each row with covered pixels, calls `f(y, x, bytes)` with the row's
-    /// pixels from column `x` on, written into `row`. Every pixel outside `bytes` is zero, and
-    /// was not computed: a rotated glyph's raster is mostly such row ends.
+    /// pixels from column `x` on, written into `row`. Every pixel outside `bytes` is zero. Where
+    /// the running total is added a pixel at a time, which is on Xtensa, the runs of zeros at a
+    /// row's ends are not computed either: a rotated glyph's raster is mostly such row ends.
     ///
     /// # Panics
     ///
     /// If pixels remain and `row` is shorter than the raster's width.
-    pub fn rows(mut self, row: &mut [u8], mut f: impl FnMut(usize, usize, &[u8])) {
+    pub fn rows(self, row: &mut [u8], f: impl FnMut(usize, usize, &[u8])) {
+        if R::SERIAL {
+            self.rows_skipping(row, f)
+        } else {
+            self.rows_whole(row, f)
+        }
+    }
+
+    /// `rows` for a block order, whose bytes depend on where blocks start: every pixel, in
+    /// `next`'s blocks, with each row's zero ends trimmed afterwards. A block crossing a row's end
+    /// is computed once, and the next row takes the rest of its bytes.
+    fn rows_whole(self, row: &mut [u8], mut f: impl FnMut(usize, usize, &[u8])) {
+        if self.remaining == 0 {
+            return;
+        }
+        let w = self.width;
+        let row = &mut row[..w];
+        let a = self.a;
+        let start = self.pos - self.block_left;
+        let end = start + self.remaining;
+        // `p` is where the next block starts, `height` the total before it, and `carry` the bytes
+        // of the block before it, lowest lane first: at the start, the bytes `next` computed and
+        // has not yielded.
+        let (mut p, mut height) = (self.pos, self.height);
+        let mut carry = match self.block_left {
+            0 => 0,
+            left => self.block << (8 * (BLOCK - left)),
+        };
+        for y in start / w..end.div_ceil(w) {
+            let row_start = y * w;
+            let (rs, re) = (row_start.max(start), (row_start + w).min(end));
+            for i in rs..p.min(re) {
+                row[i - row_start] = (carry >> (8 * (i + BLOCK - p))) as u8;
+            }
+            if p < re {
+                let blocks = (re - p) / BLOCK;
+                let deltas = a[p..p + blocks * BLOCK].chunks_exact(BLOCK);
+                let out = row[p - row_start..p - row_start + blocks * BLOCK].chunks_exact_mut(BLOCK);
+                for (chunk, out) in deltas.zip(out) {
+                    out.copy_from_slice(
+                        &R::block_packed(&mut height, chunk.try_into().unwrap()).to_le_bytes(),
+                    );
+                }
+                p += blocks * BLOCK;
+            }
+            if p < re {
+                // The block crossing the row's end. It reads into the slack after the last row.
+                carry = R::block_packed(&mut height, a[p..p + BLOCK].try_into().unwrap());
+                p += BLOCK;
+                for i in p - BLOCK..re {
+                    row[i - row_start] = (carry >> (8 * (i + BLOCK - p))) as u8;
+                }
+            }
+            let bytes = &row[rs - row_start..re - row_start];
+            if let Some(lo) = bytes.iter().position(|&b| b != 0) {
+                let hi = bytes.iter().rposition(|&b| b != 0).map_or(lo, |hi| hi + 1);
+                f(y, rs - row_start + lo, &bytes[lo..hi]);
+            }
+        }
+    }
+
+    /// `rows` for a serial order: a row's leading and trailing zero deltas are skipped, and its
+    /// blocks start at its first covered pixel.
+    fn rows_skipping(mut self, row: &mut [u8], mut f: impl FnMut(usize, usize, &[u8])) {
         if self.remaining == 0 {
             return;
         }
@@ -1017,7 +1227,7 @@ impl<R: FillRule> BitmapIter<'_, R> {
             let last = p + cells.iter().rposition(|d| d.to_bits() != 0).map_or(0, |last| last + 1);
             // Zero deltas leave the total alone, so a row's leading zeros share one coverage byte,
             // and so do its trailing zeros. Where that byte is zero, they are left out of the span.
-            let empty = R::step(&mut { self.height }, 0.0);
+            let empty = R::coverage(self.height);
             let lead = match empty {
                 0 => cells.iter().position(|d| d.to_bits() != 0).unwrap_or(cells.len()),
                 _ => 0,
@@ -1030,7 +1240,8 @@ impl<R: FillRule> BitmapIter<'_, R> {
             at += lead;
             p += lead;
             // Whole blocks may run past `last` into the row's trailing zeros, which come out as
-            // their shared byte. Cells short of a block before the row's end are stepped singly.
+            // their shared byte. Cells short of a block before the row's end are stepped singly,
+            // which only a serial order allows.
             let blocks = last.saturating_sub(p).div_ceil(BLOCK).min((row_end - p) / BLOCK);
             let deltas = a[p..p + blocks * BLOCK].chunks_exact(BLOCK);
             for (chunk, out) in deltas.zip(row[at..at + blocks * BLOCK].chunks_exact_mut(BLOCK)) {
@@ -1040,11 +1251,12 @@ impl<R: FillRule> BitmapIter<'_, R> {
             at += blocks * BLOCK;
             p += blocks * BLOCK;
             while p < last {
-                row[at] = R::step(&mut self.height, a[p]);
+                self.height += a[p];
+                row[at] = R::coverage(self.height);
                 at += 1;
                 p += 1;
             }
-            let tail = R::step(&mut { self.height }, 0.0);
+            let tail = R::coverage(self.height);
             if tail != 0 && p < row_end {
                 row[at..at + (row_end - p)].fill(tail);
                 at += row_end - p;
@@ -1099,8 +1311,15 @@ impl<R: FillRule> Iterator for BitmapIter<'_, R> {
             acc = f(acc, c2 as u8);
             acc = f(acc, c3 as u8);
         }
-        for &delta in blocks.remainder() {
-            acc = f(acc, R::step(&mut self.height, delta));
+        let rest = blocks.remainder().len();
+        if rest > 0 {
+            // The last block reads into the raster's slack, as `next`'s does, and yields only the
+            // pixels that remain.
+            let p = self.pos + self.remaining - rest;
+            let block = R::block(&mut self.height, self.a[p..p + BLOCK].try_into().unwrap());
+            for &c in &block[..rest] {
+                acc = f(acc, c as u8);
+            }
         }
         acc
     }
@@ -1118,7 +1337,30 @@ impl<R: FillRule> ExactSizeIterator for BitmapIter<'_, R> {
 
 #[cfg(test)]
 mod tests {
+    use super::rule::Rule;
     use super::*;
+
+    /// Xtensa's order for the running total, one pixel at a time, so `fold` and `rows` are checked
+    /// on the host for it too.
+    #[derive(Clone, Copy)]
+    struct Serial;
+
+    impl FillRule for Serial {}
+
+    impl Rule for Serial {
+        fn block(height: &mut f32, deltas: &[f32; BLOCK]) -> [u32; BLOCK] {
+            deltas.map(|d| {
+                *height += d;
+                NonZero::coverage(*height) as u32
+            })
+        }
+
+        fn coverage(height: f32) -> u8 {
+            NonZero::coverage(height)
+        }
+
+        const SERIAL: bool = true;
+    }
 
     fn iter<R: FillRule>(a: &[f32], len: usize, width: usize) -> BitmapIter<'_, R> {
         BitmapIter {
@@ -1152,11 +1394,67 @@ mod tests {
         }
     }
 
-    /// `fold` has its own blocking and remainder, separate from `next`'s, and must yield the same
-    /// bytes: for every length mod 4, after `next` has taken part of a block, with runs of zeros,
-    /// and for totals that overshoot the clamp or go NaN.
+    /// Deltas whose bytes depend on how the running total is grouped: a 2^24 swallows the small
+    /// delta added to it in one order and not in another. Runs of zeros give `rows` row ends.
+    fn grouped() -> Vec<f32> {
+        let deltas: Vec<f32> = (0..48)
+            .map(|i| match i % 9 {
+                0 => 16777216.0,
+                1 => 0.375,
+                2 => -16777216.0,
+                3 => [0.25, -0.5][i / 9 % 2],
+                4..=6 => 0.0,
+                _ => 0.125,
+            })
+            .collect();
+        let by_block: Vec<u8> = iter::<NonZero>(&deltas, deltas.len() - 3, 7).collect();
+        let by_pixel: Vec<u8> = iter::<Serial>(&deltas, deltas.len() - 3, 7).collect();
+        assert_ne!(by_block, by_pixel, "the grouping must show in the bytes");
+        deltas
+    }
+
+    /// `NonZero::block` and `block_packed`, which are SIMD where the target has it, against
+    /// `block_totals` and `coverage` a pixel at a time: the same bytes, and the same total after,
+    /// NaN aside.
     #[test]
-    fn fold_matches_next() {
+    fn nonzero_block_matches_its_totals() {
+        let special = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            0.9965,
+            255.0,
+            1e-40,
+            1e30,
+            -1e30,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            -f32::NAN,
+        ];
+        let values: Vec<f32> =
+            special.into_iter().chain((0..=u32::MAX).step_by(1_000_003).map(f32::from_bits)).collect();
+        for w in values.windows(5).chain(special.windows(5)) {
+            let deltas = [w[0], w[1], w[2], w[3]];
+            let (mut got, mut want) = (w[4], w[4]);
+            let bytes = NonZero::block(&mut got, &deltas);
+            let expected = block_totals(&mut want, &deltas).map(|h| NonZero::coverage(h) as u32);
+            assert_eq!(bytes, expected, "deltas {deltas:?}, height {:e}", w[4]);
+            assert!(got.to_bits() == want.to_bits() || got.is_nan() && want.is_nan(), "{got:e} {want:e}");
+            let mut packed_height = w[4];
+            let packed = NonZero::block_packed(&mut packed_height, &deltas);
+            assert_eq!(packed.to_le_bytes(), expected.map(|c| c as u8), "packed, deltas {deltas:?}");
+            assert!(packed_height.to_bits() == got.to_bits() || packed_height.is_nan() && got.is_nan());
+        }
+    }
+
+    /// `fold` and `write_to` have their own blocking and remainder, separate from `next`'s, and
+    /// must yield the same bytes: for every length mod 4, after `next` has taken part of a block,
+    /// with runs of zeros, and for totals that overshoot the clamp or go NaN.
+    #[test]
+    fn fold_and_write_to_match_next() {
         let deltas: Vec<f32> = (0..40)
             .map(|i| match i {
                 17 => f32::NAN,
@@ -1171,9 +1469,10 @@ mod tests {
                 _ => ((i * 37 % 11) as f32 - 5.0) * 0.23,
             })
             .collect();
-        for deltas in [&deltas, &runs] {
+        for deltas in [&deltas, &runs, &grouped()] {
             fold_matches_next_for::<NonZero>(deltas);
             fold_matches_next_for::<EvenOdd>(deltas);
+            fold_matches_next_for::<Serial>(deltas);
         }
     }
 
@@ -1192,6 +1491,20 @@ mod tests {
                     assert_eq!(
                         by_fold, by_next,
                         "len {len}, width {width}, {taken} taken through next first"
+                    );
+                    let mut it = iter::<R>(a, len, width);
+                    it.by_ref().take(taken).for_each(drop);
+                    let mut written = vec![0xaa; len - taken.min(len) + 2];
+                    it.write_to(&mut written);
+                    assert_eq!(
+                        written[..len - taken.min(len)],
+                        by_next[taken.min(len)..],
+                        "write_to, len {len}"
+                    );
+                    assert_eq!(
+                        written[len - taken.min(len)..],
+                        [0xaa, 0xaa],
+                        "write_to wrote past its pixels"
                     );
                 }
             }
@@ -1219,9 +1532,10 @@ mod tests {
                 }
             })
             .collect();
-        for deltas in [&runs, &offset] {
+        for deltas in [&runs, &offset, &grouped()] {
             rows_match_next_for::<NonZero>(deltas);
             rows_match_next_for::<EvenOdd>(deltas);
+            rows_match_next_for::<Serial>(deltas);
         }
     }
 

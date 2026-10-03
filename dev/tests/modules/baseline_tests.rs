@@ -4,7 +4,7 @@ use walkdir::WalkDir;
 
 extern crate png;
 
-use crate::modules::{FONTS, FONT_NAMES};
+use crate::modules::{decode_png, FONTS, FONT_NAMES};
 const SIZES: [f32; 4] = [8.0, 12.0, 32.0, 64.0];
 
 fn clean_local_baselines() {
@@ -31,18 +31,19 @@ fn record_local_baseline(font: &Font, name: &str, character_index: u16, size: f3
         }
         return None;
     }
-    let mut encoded = vec![];
-    let mut encoder = png::Encoder::new(
-        Cursor::new(&mut encoded),
-        metrics.width.try_into().unwrap(),
-        metrics.height.try_into().unwrap(),
-    );
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header().unwrap().write_image_data(&new_bitmap.collect::<Vec<u8>>()).unwrap();
-    fs::create_dir_all(Path::new(&reference_path).parent()?).ok();
-    if !Path::new(&reference_path).exists() || fs::read(reference_path).unwrap() != encoded {
-        // only write out local bitmap when it doesn't match (this saves a lot of disk i/o time)
+    let rendered = new_bitmap.collect::<Vec<u8>>();
+    // Pixels, not file bytes: the encoder's output changes between png versions.
+    let reference = decode_png(Path::new(&reference_path));
+    if !reference.is_some_and(|(w, h, px)| (w, h) == (metrics.width, metrics.height) && px == rendered) {
+        let mut encoded = vec![];
+        let mut encoder = png::Encoder::new(
+            Cursor::new(&mut encoded),
+            metrics.width.try_into().unwrap(),
+            metrics.height.try_into().unwrap(),
+        );
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&rendered).unwrap();
         fs::create_dir_all(Path::new(&local_path).parent()?).ok();
         if let Err(err) = fs::write(&local_path, encoded) {
             panic!("Unable to save file {}: {}", &local_path, err);

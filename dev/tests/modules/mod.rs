@@ -22,3 +22,13 @@ pub static FONTS: [&[u8]; 8] = [
     include_bytes!("../../resources/fonts/GreatVibes-Regular.otf"),
     include_bytes!("../../resources/fonts/modernpics.otf"),
 ];
+
+/// A reference PNG's width, height and 8-bit grayscale pixels.
+pub fn decode_png(path: &std::path::Path) -> Option<(usize, usize, Vec<u8>)> {
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut reader = png::Decoder::new(file).read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    Some((info.width as usize, info.height as usize, buf))
+}

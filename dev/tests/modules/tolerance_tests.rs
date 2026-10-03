@@ -9,9 +9,9 @@
 //! Neither test replaces the other. Run the exact one to prove nothing moved; run this one to
 //! bound the damage when something was always going to.
 
-use crate::modules::{FONTS, FONT_NAMES};
+use crate::modules::{decode_png, FONTS, FONT_NAMES};
 use fontdue::{raster::Raster, Font, FontRepr, FontSettings};
-use std::{fmt::Write as _, fs, path::Path};
+use std::{fmt::Write as _, path::Path};
 
 extern crate png;
 
@@ -35,17 +35,6 @@ struct Comparison {
     hard_failures: Vec<String>,
 }
 
-// png 0.16's reader hands back the info up front; 0.18 moved it onto the reader. Bumping the
-// crate is its own change, because the encoder in `baseline_tests` writes the 23,016 reference
-// files and a different filter or compression default rewrites all of them.
-fn decode(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
-    let decoder = png::Decoder::new(fs::File::open(path).ok()?);
-    let (info, mut reader) = decoder.read_info().ok()?;
-    let mut buf = vec![0; info.buffer_size()];
-    reader.next_frame(&mut buf).ok()?;
-    Some((info.width as usize, info.height as usize, buf))
-}
-
 fn compare_glyph(cmp: &mut Comparison, font: &Font, name: &str, index: u16, size: f32) {
     let testcase = format!("{name}/{index}-{size}px.png");
     let reference_path = format!("./resources/baselines/reference/characters/{testcase}");
@@ -66,7 +55,7 @@ fn compare_glyph(cmp: &mut Comparison, font: &Font, name: &str, index: u16, size
         return;
     }
 
-    let Some((width, height, reference)) = decode(reference_path) else {
+    let Some((width, height, reference)) = decode_png(reference_path) else {
         cmp.hard_failures.push(format!("{testcase} reference could not be decoded"));
         return;
     };

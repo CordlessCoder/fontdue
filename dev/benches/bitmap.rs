@@ -7,9 +7,10 @@
 #[macro_use]
 extern crate criterion;
 
-use criterion::{black_box, BenchmarkId, Criterion};
+use criterion::{BenchmarkId, Criterion};
 use fontdue::raster::Raster;
 use fontdue::{Font, FontRepr, FontSettings};
+use std::hint::black_box;
 
 const MESSAGE: &str = "Sphinx of black quartz, judge my vow.";
 const FONT: &[u8] = include_bytes!("../resources/fonts/Exo2-Regular.ttf");

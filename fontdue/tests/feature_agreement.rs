@@ -6,7 +6,7 @@ const CASES: [(char, f32); 6] = [('A', 8.0), ('A', 32.0), ('A', 64.0), ('g', 8.0
 
 #[test]
 fn render_fixture() {
-    let font = Font::from_bytes(&FONT[..], FontSettings::default()).unwrap();
+    let font = Font::from_bytes(FONT, FontSettings::default()).unwrap();
     let mut raster = fontdue::raster::Raster::empty();
     let mut bytes = Vec::new();
 

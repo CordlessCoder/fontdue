@@ -1,6 +1,8 @@
 //! A font read from its TTF bytes on demand, keeping nothing per glyph.
 
-use crate::font::{LineMetrics, Metrics, convert_error, convert_name, metrics_raw, outline_glyph};
+use crate::font::{
+    LineMetrics, Metrics, character_subtables, convert_error, convert_name, metrics_raw, outline_glyph,
+};
 use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathGlyph, each_contour};
 use crate::raster::{BitmapIter, Raster};
 use crate::{FontRepr, FontResult, FontSettings, Glyph, Transform, TransformedMetrics};
@@ -113,15 +115,14 @@ impl FontRepr for LazyFont<'_> {
         Some(value as f32 * scale)
     }
 
-    /// As `Font` builds its map: the last `cmap` subtable that maps `character` to a glyph wins.
+    /// As `Font` builds its map: the last subtable that maps `character` to a glyph wins.
     fn lookup_glyph_index(&self, character: char) -> u16 {
         let Some(cmap) = self.face.tables().cmap else {
             return 0;
         };
-        let subtables = cmap.subtables;
-        (0..subtables.len())
+        character_subtables(cmap)
             .rev()
-            .find_map(|i| subtables.get(i)?.glyph_index(character as u32).filter(|id| id.0 != 0))
+            .find_map(|subtable| subtable.glyph_index(character as u32).filter(|id| id.0 != 0))
             .map_or(0, |id| id.0)
     }
 

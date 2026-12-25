@@ -510,7 +510,7 @@ impl Font {
                 subtable.codepoints(|codepoint| {
                     if let Some(mapping) = subtable.glyph_index(codepoint) {
                         if let Some(mapping) = NonZeroU16::new(mapping.0) {
-                            // Invalid indicies are ignored.
+                            // Invalid codepoints are not mapped in the lookup table.
                             if let Some(c) = char::from_u32(codepoint) {
                                 indices_to_load.insert(mapping.get());
                                 char_to_glyph.insert(c, mapping);
@@ -529,7 +529,7 @@ impl Font {
         let units_per_em = face.units_per_em() as f32;
 
         // Parse and store all unique codepoints.
-        let mut glyphs: Vec<Glyph> = vec::from_elem(Glyph::default(), glyph_count as usize);
+        let mut glyphs: Vec<Glyph> = vec![Glyph::default(); glyph_count as usize];
 
         let generate_glyph = |index: u16| -> Result<Glyph, &'static str> {
             if index >= glyph_count {

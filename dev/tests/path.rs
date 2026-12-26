@@ -12,7 +12,7 @@ fn polygon(points: &[[f32; 2]]) -> Vec<PathEvent> {
 fn fill(path: &[PathEvent], transform: Transform, pen: (f32, f32)) -> (TransformedMetrics, Vec<u8>) {
     let mut canvas = Raster::empty();
     let m = rasterize_path(&mut canvas, path.iter().copied(), transform, pen);
-    let bitmap: Vec<u8> = canvas.get_bitmap_iter().collect();
+    let bitmap: Vec<u8> = canvas.coverage().to_vec();
     assert_eq!(bitmap.len(), m.width * m.height);
     (m, bitmap)
 }
@@ -106,7 +106,7 @@ fn fills_by_the_even_odd_rule() {
     let even_odd = |path: &[PathEvent]| {
         let mut canvas = Raster::empty();
         let m = rasterize_path(&mut canvas, path.iter().copied(), Transform::IDENTITY, (0.0, 0.0));
-        let bitmap: Vec<u8> = canvas.get_bitmap_iter_even_odd().collect();
+        let bitmap: Vec<u8> = canvas.coverage_even_odd().to_vec();
         assert_eq!(bitmap.len(), m.width * m.height);
         (m, bitmap)
     };
@@ -153,7 +153,7 @@ fn matches_lines() {
         // SAFETY: every point is inside the 8 by 6 raster, and no two differ by a subnormal.
         unsafe { lines.line(from, placed[(i + 1) % placed.len()]) };
     }
-    let got: Vec<u8> = canvas.get_bitmap_iter().collect();
+    let got: Vec<u8> = canvas.coverage().to_vec();
     assert_eq!(got, want);
 }
 
@@ -231,7 +231,7 @@ fn fills_a_flattened_circle() {
     let mut canvas = Raster::empty();
     let m = rasterize_path(&mut canvas, flatten(circle(r), 0.05), Transform::IDENTITY, (0.0, 0.0));
     assert_eq!((m.x, m.y, m.width, m.height), (0, 0, 40, 40));
-    let area: f32 = canvas.get_bitmap_iter().map(|c| c as f32 / 255.0).sum();
+    let area: f32 = canvas.coverage().iter().map(|&c| c as f32 / 255.0).sum();
     let want = std::f32::consts::PI * r * r;
     assert!((area - want).abs() < 0.005 * want, "{area} against {want}");
 }
@@ -269,7 +269,7 @@ fn clipped_fill_is_a_window_of_the_full_fill() {
             turn,
             (pen.0 - x0 as f32, pen.1 - y0 as f32),
         );
-        for (k, c) in canvas.get_bitmap_iter().enumerate() {
+        for (k, &c) in canvas.coverage().iter().enumerate() {
             let (x, y) = (x0 + (k % w) as i32, y0 + (k / w) as i32);
             assert!(
                 c.abs_diff(full_at(x, y)) <= 1,
@@ -286,13 +286,13 @@ fn clipped_fills_cover_and_accumulate() {
     let mut canvas = Raster::new(8, 6);
     let big = polygon(&[[-100.0, -50.0], [300.0, -40.0], [250.0, 200.0], [-80.0, 150.0]]);
     rasterize_path_clipped(&mut canvas, big.iter().copied(), Transform::IDENTITY, (0.0, 0.0));
-    assert!(canvas.get_bitmap_iter().all(|c| c == 255));
+    assert!(canvas.coverage().iter().all(|&c| c == 255));
 
     canvas.resize(8, 6);
     let left = polygon(&[[0.0, 0.0], [4.0, 0.0], [4.0, 6.0], [0.0, 6.0]]);
     rasterize_path_clipped(&mut canvas, left.iter().copied(), Transform::IDENTITY, (0.0, 0.0));
     rasterize_path_clipped(&mut canvas, left.iter().copied(), Transform::IDENTITY, (4.0, 0.0));
-    assert!(canvas.get_bitmap_iter().all(|c| c == 255));
+    assert!(canvas.coverage().iter().all(|&c| c == 255));
 }
 
 /// Every write stays inside, which `Sink::add` checks in builds with debug assertions: empty and
@@ -310,7 +310,7 @@ fn clipped_fills_stay_in_bounds() {
         for path in &paths {
             rasterize_path_clipped(&mut canvas, path.iter().copied(), Transform::IDENTITY, (0.0, 0.0));
         }
-        assert_eq!(canvas.get_bitmap_iter().count(), w * h);
+        assert_eq!(canvas.coverage().len(), w * h);
     }
 }
 

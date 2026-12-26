@@ -21,19 +21,19 @@ fn render(font: &dyn FontRepr, canvas: &mut Raster, index: u16) -> Vec<Vec<u8>> 
         out.push(format!("{:?}", font.metrics_indexed(index, px)).into_bytes());
         let (m, bitmap) = font.rasterize_indexed(canvas, index, px);
         out.push(format!("{m:?}").into_bytes());
-        out.push(bitmap.collect());
+        out.push(bitmap.to_vec());
     }
     let (m, bitmap) = font.rasterize_indexed_subpixel(canvas, index, 20.0);
     out.push(format!("{m:?}").into_bytes());
-    out.push(bitmap.collect());
+    out.push(bitmap.to_vec());
     let turn = Transform::rotation(0.8, 0.6);
     let (m, bitmap) = font.rasterize_indexed_transformed(canvas, index, 24.0, turn, (1.5, 2.25));
     out.push(format!("{m:?}").into_bytes());
-    out.push(bitmap.collect());
+    out.push(bitmap.to_vec());
     let glyph = font.get_glyph_at_index(index);
     out.push(format!("{:?}", glyph.info()).into_bytes());
     fontdue::rasterize_inner(canvas, &glyph, font.scale_factor(16.0), fontdue::Columns::Pixel);
-    out.push(canvas.get_bitmap_iter().collect());
+    out.push(canvas.coverage().to_vec());
     out
 }
 

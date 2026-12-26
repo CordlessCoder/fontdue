@@ -25,5 +25,5 @@ pub fn main() {
     // Output
     let mut o = File::create("rgb.ppm").unwrap();
     let _ = o.write(format!("P6\n{} {}\n255\n", metrics.width, metrics.height).as_bytes());
-    let _ = o.write(&bitmap.collect::<Vec<u8>>());
+    let _ = o.write(&bitmap);
 }

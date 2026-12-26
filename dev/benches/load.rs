@@ -85,7 +85,7 @@ fn setup_fontdue(group: &mut BenchmarkGroup<WallTime>, font_label: &str, font: &
             };
             let font = Font::from_bytes(font, settings).unwrap();
             let (_, bitmap) = font.rasterize(&mut canvas, CHARACTER, SIZE);
-            bitmap.max()
+            bitmap.iter().max().copied()
         })
     });
 }

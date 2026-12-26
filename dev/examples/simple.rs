@@ -34,7 +34,7 @@ pub fn generate_fontdue() {
     // Output
     let mut o = File::create("fontdue.pgm").unwrap();
     let _ = o.write(format!("P5\n{} {}\n255\n", metrics.width, metrics.height).as_bytes());
-    let _ = o.write(&bitmap.collect::<Vec<u8>>());
+    let _ = o.write(&bitmap);
 }
 
 pub fn generate_rusttype() {

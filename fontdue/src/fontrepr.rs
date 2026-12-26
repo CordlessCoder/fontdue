@@ -2,7 +2,7 @@ use crate::{
     Columns, LineMetrics, Metrics, Transform, TransformedMetrics,
     layout::GlyphRasterConfig,
     outline::{GlyphRef, OutlineInfo},
-    raster::{BitmapIter, Raster},
+    raster::{Bitmap, Raster},
     text::{PenOffsets, TextMetrics},
 };
 
@@ -158,15 +158,15 @@ pub trait FontRepr {
     /// # Returns
     ///
     /// * `Metrics` - Sizing and positioning metadata for the rasterized glyph.
-    /// * `Vec<u8>` - Coverage vector for the glyph. Coverage is a linear scale where 0 represents
-    /// 0% coverage of that pixel by the glyph and 255 represents 100% coverage. The vec starts at
+    /// * `Bitmap` - Coverage for the glyph. Coverage is a linear scale where 0 represents
+    /// 0% coverage of that pixel by the glyph and 255 represents 100% coverage. It starts at
     /// the top left corner of the glyph.
     #[inline]
     fn rasterize_config<'r>(
         &self,
         raster: &'r mut Raster<'_>,
         config: GlyphRasterConfig,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         self.rasterize_indexed(raster, config.glyph_index, config.px)
     }
 
@@ -181,16 +181,11 @@ pub trait FontRepr {
     /// # Returns
     ///
     /// * `Metrics` - Sizing and positioning metadata for the rasterized glyph.
-    /// * `Vec<u8>` - Coverage vector for the glyph. Coverage is a linear scale where 0 represents
-    /// 0% coverage of that pixel by the glyph and 255 represents 100% coverage. The vec starts at
+    /// * `Bitmap` - Coverage for the glyph. Coverage is a linear scale where 0 represents
+    /// 0% coverage of that pixel by the glyph and 255 represents 100% coverage. It starts at
     /// the top left corner of the glyph.
     #[inline]
-    fn rasterize<'r>(
-        &self,
-        canvas: &'r mut Raster<'_>,
-        character: char,
-        px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    fn rasterize<'r>(&self, canvas: &'r mut Raster<'_>, character: char, px: f32) -> (Metrics, Bitmap<'r>) {
         self.rasterize_indexed(canvas, self.lookup_glyph_index(character), px)
     }
 
@@ -206,15 +201,15 @@ pub trait FontRepr {
     /// # Returns
     ///
     /// * `Metrics` - Sizing and positioning metadata for the rasterized glyph.
-    /// * `Vec<u8>` - Swizzled RGB coverage vector for the glyph. Coverage is a linear scale where 0
-    /// represents 0% coverage of that subpixel by the glyph and 255 represents 100% coverage. The
-    /// vec starts at the top left corner of the glyph.
+    /// * `Bitmap` - Swizzled RGB coverage for the glyph. Coverage is a linear scale where 0
+    /// represents 0% coverage of that subpixel by the glyph and 255 represents 100% coverage. It
+    /// starts at the top left corner of the glyph.
     #[inline]
     fn rasterize_config_subpixel<'r>(
         &self,
         canvas: &'r mut Raster<'_>,
         config: GlyphRasterConfig,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         self.rasterize_indexed_subpixel(canvas, config.glyph_index, config.px)
     }
 
@@ -232,16 +227,16 @@ pub trait FontRepr {
     /// # Returns
     ///
     /// * `Metrics` - Sizing and positioning metadata for the rasterized glyph.
-    /// * `Vec<u8>` - Swizzled RGB coverage vector for the glyph. Coverage is a linear scale where 0
-    /// represents 0% coverage of that subpixel by the glyph and 255 represents 100% coverage. The
-    /// vec starts at the top left corner of the glyph.
+    /// * `Bitmap` - Swizzled RGB coverage for the glyph. Coverage is a linear scale where 0
+    /// represents 0% coverage of that subpixel by the glyph and 255 represents 100% coverage. It
+    /// starts at the top left corner of the glyph.
     #[inline]
     fn rasterize_subpixel<'r>(
         &self,
         canvas: &'r mut Raster<'_>,
         character: char,
         px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         self.rasterize_indexed_subpixel(canvas, self.lookup_glyph_index(character), px)
     }
 
@@ -255,19 +250,19 @@ pub trait FontRepr {
     /// # Returns
     ///
     /// * `Metrics` - Sizing and positioning metadata for the rasterized glyph.
-    /// * `Vec<u8>` - Coverage vector for the glyph. Coverage is a linear scale where 0 represents
-    /// 0% coverage of that pixel by the glyph and 255 represents 100% coverage. The vec starts at
+    /// * `Bitmap` - Coverage for the glyph. Coverage is a linear scale where 0 represents
+    /// 0% coverage of that pixel by the glyph and 255 represents 100% coverage. It starts at
     /// the top left corner of the glyph.
     fn rasterize_indexed<'r>(
         &self,
         canvas: &'r mut Raster<'_>,
         index: u16,
         px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         let glyph = &self.get_glyph_at_index(index);
         let scale = self.scale_factor(px);
         let metrics = crate::rasterize_inner(canvas, glyph, scale, Columns::Pixel);
-        (metrics, canvas.get_bitmap_iter())
+        (metrics, canvas.coverage())
     }
 
     /// Retrieves the layout metrics and rasterized bitmap at the given index. You normally want to
@@ -283,19 +278,19 @@ pub trait FontRepr {
     /// # Returns
     ///
     /// * `Metrics` - Sizing and positioning metadata for the rasterized glyph.
-    /// * `Vec<u8>` - Swizzled RGB coverage vector for the glyph. Coverage is a linear scale where 0
-    /// represents 0% coverage of that subpixel by the glyph and 255 represents 100% coverage. The
-    /// vec starts at the top left corner of the glyph.
+    /// * `Bitmap` - Swizzled RGB coverage for the glyph. Coverage is a linear scale where 0
+    /// represents 0% coverage of that subpixel by the glyph and 255 represents 100% coverage. It
+    /// starts at the top left corner of the glyph.
     fn rasterize_indexed_subpixel<'r>(
         &self,
         canvas: &'r mut Raster,
         index: u16,
         px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         let glyph = &self.get_glyph_at_index(index);
         let scale = self.scale_factor(px);
         let metrics = crate::rasterize_inner(canvas, glyph, scale, Columns::Subpixel);
-        (metrics, canvas.get_bitmap_iter())
+        (metrics, canvas.coverage())
     }
 
     /// Rasterizes the glyph at `index` under `transform`, about the pen point `pen` in absolute
@@ -314,15 +309,15 @@ pub trait FontRepr {
         px: f32,
         transform: Transform,
         pen: (f32, f32),
-    ) -> (TransformedMetrics, BitmapIter<'r>) {
+    ) -> (TransformedMetrics, Bitmap<'r>) {
         if px == 0.0 {
             canvas.resize(0, 0);
-            return (TransformedMetrics::default(), canvas.get_bitmap_iter());
+            return (TransformedMetrics::default(), canvas.coverage());
         }
         let glyph = &self.get_glyph_at_index(index);
         let scale = self.scale_factor(px);
         let metrics = crate::rasterize_transformed(canvas, glyph, scale, transform, pen);
-        (metrics, canvas.get_bitmap_iter())
+        (metrics, canvas.coverage())
     }
 
     /// [`rasterize_indexed_transformed`](FontRepr::rasterize_indexed_transformed) for a
@@ -334,7 +329,7 @@ pub trait FontRepr {
         px: f32,
         transform: Transform,
         pen: (f32, f32),
-    ) -> (TransformedMetrics, BitmapIter<'r>) {
+    ) -> (TransformedMetrics, Bitmap<'r>) {
         self.rasterize_indexed_transformed(canvas, self.lookup_glyph_index(character), px, transform, pen)
     }
 

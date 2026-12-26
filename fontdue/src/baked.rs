@@ -3,7 +3,7 @@
 
 use crate::font::rasterize_with;
 use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathEvents, PathSource};
-use crate::raster::{BitmapIter, Raster};
+use crate::raster::{Bitmap, Raster};
 use crate::{Columns, FontRepr, LineMetrics, Metrics, OutlineBounds, Transform, TransformedMetrics};
 
 /// Consecutive characters whose glyphs are consecutive too.
@@ -317,7 +317,7 @@ impl<S: Outlines> FontRepr for BakedFont<S> {
         canvas: &'r mut Raster<'_>,
         index: u16,
         px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         self.rasterize_across(canvas, index, px, Columns::Pixel)
     }
 
@@ -326,7 +326,7 @@ impl<S: Outlines> FontRepr for BakedFont<S> {
         canvas: &'r mut Raster<'_>,
         index: u16,
         px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         self.rasterize_across(canvas, index, px, Columns::Subpixel)
     }
 
@@ -337,15 +337,15 @@ impl<S: Outlines> FontRepr for BakedFont<S> {
         px: f32,
         transform: Transform,
         pen: (f32, f32),
-    ) -> (TransformedMetrics, BitmapIter<'r>) {
+    ) -> (TransformedMetrics, Bitmap<'r>) {
         if px == 0.0 {
             canvas.resize(0, 0);
-            return (TransformedMetrics::default(), canvas.get_bitmap_iter());
+            return (TransformedMetrics::default(), canvas.coverage());
         }
         let scale = self.scale_factor(px);
         let metrics =
             crate::rasterize_source_transformed(canvas, &self.outlines, index, scale, transform, pen);
-        (metrics, canvas.get_bitmap_iter())
+        (metrics, canvas.coverage())
     }
 }
 
@@ -357,9 +357,9 @@ impl<S: Outlines> BakedFont<S> {
         index: u16,
         px: f32,
         columns: Columns,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         let metrics =
             self.outlines.rasterize(canvas, index, &self.glyph_info(index), self.scale_factor(px), columns);
-        (metrics, canvas.get_bitmap_iter())
+        (metrics, canvas.coverage())
     }
 }

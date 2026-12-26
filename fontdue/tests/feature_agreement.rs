@@ -14,7 +14,7 @@ fn render_fixture() {
         let (metrics, bitmap) = font.rasterize(&mut raster, character, px);
         bytes.extend_from_slice(&metrics.width.to_le_bytes());
         bytes.extend_from_slice(&metrics.height.to_le_bytes());
-        bytes.extend(bitmap);
+        bytes.extend_from_slice(&bitmap);
     }
 
     if let Some(output) = env::var_os("FONTDUE_FEATURE_AGREEMENT_OUTPUT") {

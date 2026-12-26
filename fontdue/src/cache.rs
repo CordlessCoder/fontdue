@@ -2,7 +2,7 @@
 
 use crate::font::{LineMetrics, Metrics, metrics_raw};
 use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathGlyph};
-use crate::raster::{BitmapIter, Raster};
+use crate::raster::{Bitmap, Raster};
 use crate::{Columns, FontRepr, OutlineBounds, Transform, TransformedMetrics};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -411,7 +411,7 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
         canvas: &'r mut Raster<'_>,
         index: u16,
         px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         self.upright(canvas, index, px, Columns::Pixel)
     }
 
@@ -420,7 +420,7 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
         canvas: &'r mut Raster<'_>,
         index: u16,
         px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         self.upright(canvas, index, px, Columns::Subpixel)
     }
 
@@ -431,15 +431,15 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
         px: f32,
         transform: Transform,
         pen: (f32, f32),
-    ) -> (TransformedMetrics, BitmapIter<'r>) {
+    ) -> (TransformedMetrics, Bitmap<'r>) {
         if px == 0.0 {
             canvas.resize(0, 0);
-            return (TransformedMetrics::default(), canvas.get_bitmap_iter());
+            return (TransformedMetrics::default(), canvas.coverage());
         }
         let scale = self.scale_factor(px);
         let metrics =
             self.with_entry(index, |g| crate::rasterize_transformed(canvas, g, scale, transform, pen));
-        (metrics, canvas.get_bitmap_iter())
+        (metrics, canvas.coverage())
     }
 }
 
@@ -450,9 +450,9 @@ impl<F: FontRepr> Cached<'_, F> {
         index: u16,
         px: f32,
         columns: Columns,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         let scale = self.scale_factor(px);
         let metrics = self.with_entry(index, |g| crate::rasterize_inner(canvas, g, scale, columns));
-        (metrics, canvas.get_bitmap_iter())
+        (metrics, canvas.coverage())
     }
 }

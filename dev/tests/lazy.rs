@@ -74,12 +74,12 @@ fn renders_like_the_eager_font() {
                     lazy.rasterize_indexed(&mut b, index, px)
                 };
                 assert_eq!(m, n, "{name} {index} at {px} px");
-                assert!(want.eq(got), "{name} {index} at {px} px, subpixel {subpixel}");
+                assert!(*want == *got, "{name} {index} at {px} px, subpixel {subpixel}");
             }
             let (m, want) = eager.rasterize_indexed_transformed(&mut a, index, 20.0, turn, (3.25, 7.5));
             let (n, got) = lazy.rasterize_indexed_transformed(&mut b, index, 20.0, turn, (3.25, 7.5));
             assert_eq!(m, n, "{name} {index} turned");
-            assert!(want.eq(got), "{name} {index} turned");
+            assert!(*want == *got, "{name} {index} turned");
             compared += 1;
         }
     }
@@ -101,7 +101,7 @@ fn dynamic_glyphs_render_like_the_overrides() {
         let n =
             fontdue::rasterize_inner(&mut b, &lazy.get_glyph_at_index(index), scale, fontdue::Columns::Pixel);
         assert_eq!(m, n, "{c:?}");
-        assert!(want.eq(b.get_bitmap_iter()), "{c:?}");
+        assert!(*want == *b.coverage(), "{c:?}");
     }
 }
 

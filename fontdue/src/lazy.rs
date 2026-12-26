@@ -4,7 +4,7 @@ use crate::font::{
     LineMetrics, Metrics, character_subtables, convert_error, convert_name, metrics_raw, outline_glyph,
 };
 use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathGlyph, each_contour};
-use crate::raster::{BitmapIter, Raster};
+use crate::raster::{Bitmap, Raster};
 use crate::{Columns, FontRepr, FontResult, FontSettings, Glyph, Transform, TransformedMetrics};
 use alloc::string::String;
 use ttf_parser::kern::{Format, Subtable0};
@@ -148,7 +148,7 @@ impl FontRepr for LazyFont<'_> {
         canvas: &'r mut Raster<'_>,
         index: u16,
         px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         rasterize_upright(self, canvas, index, px, Columns::Pixel)
     }
 
@@ -157,7 +157,7 @@ impl FontRepr for LazyFont<'_> {
         canvas: &'r mut Raster<'_>,
         index: u16,
         px: f32,
-    ) -> (Metrics, BitmapIter<'r>) {
+    ) -> (Metrics, Bitmap<'r>) {
         rasterize_upright(self, canvas, index, px, Columns::Subpixel)
     }
 
@@ -168,16 +168,16 @@ impl FontRepr for LazyFont<'_> {
         px: f32,
         transform: Transform,
         pen: (f32, f32),
-    ) -> (TransformedMetrics, BitmapIter<'r>) {
+    ) -> (TransformedMetrics, Bitmap<'r>) {
         if px == 0.0 {
             canvas.resize(0, 0);
-            return (TransformedMetrics::default(), canvas.get_bitmap_iter());
+            return (TransformedMetrics::default(), canvas.coverage());
         }
         let scale = self.scale_factor(px);
         let glyph = self.glyph(index);
         let metrics =
             crate::rasterize_transformed(canvas, &GlyphRef::from_glyph(&glyph), scale, transform, pen);
-        (metrics, canvas.get_bitmap_iter())
+        (metrics, canvas.coverage())
     }
 }
 
@@ -187,9 +187,9 @@ fn rasterize_upright<'r>(
     index: u16,
     px: f32,
     columns: Columns,
-) -> (Metrics, BitmapIter<'r>) {
+) -> (Metrics, Bitmap<'r>) {
     let scale = font.scale_factor(px);
     let glyph = font.glyph(index);
     let metrics = crate::rasterize_inner(canvas, &GlyphRef::from_glyph(&glyph), scale, columns);
-    (metrics, canvas.get_bitmap_iter())
+    (metrics, canvas.coverage())
 }

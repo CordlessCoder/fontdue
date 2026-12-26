@@ -10,9 +10,9 @@ fontdue_font_from_file!(STORE_ROBOTO, "../resources/fonts/Roboto-Regular.ttf", s
 /// Coverage by device pixel, pen-relative, zeros left out.
 type Image = HashMap<(i32, i32), u8>;
 
-fn collect(bitmap: impl Iterator<Item = u8>, width: usize, x: i32, y: i32) -> Image {
+fn collect(bitmap: &[u8], width: usize, x: i32, y: i32) -> Image {
     let mut image = Image::new();
-    for (i, c) in bitmap.enumerate() {
+    for (i, &c) in bitmap.iter().enumerate() {
         if c != 0 {
             image.insert((x + (i % width) as i32, y + (i / width) as i32), c);
         }
@@ -22,7 +22,7 @@ fn collect(bitmap: impl Iterator<Item = u8>, width: usize, x: i32, y: i32) -> Im
 
 fn upright(font: &dyn FontRepr, canvas: &mut Raster, index: u16, px: f32) -> (fontdue::Metrics, Image) {
     let (m, bitmap) = font.rasterize_indexed(canvas, index, px);
-    let image = collect(bitmap, m.width, m.xmin, -(m.ymin + m.height as i32));
+    let image = collect(&bitmap, m.width, m.xmin, -(m.ymin + m.height as i32));
     (m, image)
 }
 
@@ -49,7 +49,7 @@ fn transformed(
     pen: (f32, f32),
 ) -> Image {
     let (m, bitmap) = font.rasterize_indexed_transformed(canvas, index, px, transform, pen);
-    collect(bitmap, m.width, m.x, m.y)
+    collect(&bitmap, m.width, m.x, m.y)
 }
 
 fn max_diff(a: &Image, b: &Image) -> u8 {
@@ -187,7 +187,7 @@ fn near_singular_transforms_stay_in_bounds() {
             for pen in [(0.0, 0.0), (0.37, 0.91), (-12.5, 1e4 + 0.25)] {
                 let (m, bitmap) =
                     font.rasterize_indexed_transformed(&mut canvas, index, 32.0, transform, pen);
-                assert_eq!(bitmap.count(), m.width * m.height);
+                assert_eq!(bitmap.len(), m.width * m.height);
             }
         }
     }
@@ -201,50 +201,14 @@ fn coverage_is_the_same_at_every_angle() {
     let mut canvas = Raster::empty();
     for ch in "NESW0123456789".chars() {
         let (_, bitmap) = font.rasterize(&mut canvas, ch, 32.0);
-        let want: f64 = bitmap.map(|c| c as f64 / 255.0).sum();
+        let want: f64 = bitmap.iter().map(|&c| c as f64 / 255.0).sum();
         for degrees in 0..360 {
             let r = (degrees as f32).to_radians();
             let pen = (0.3 + degrees as f32 * 0.01, 0.7);
             let (_, bitmap) =
                 font.rasterize_transformed(&mut canvas, ch, 32.0, Transform::rotation(r.cos(), r.sin()), pen);
-            let got: f64 = bitmap.map(|c| c as f64 / 255.0).sum();
+            let got: f64 = bitmap.iter().map(|&c| c as f64 / 255.0).sum();
             assert!((got - want).abs() <= COVERAGE_BOUND * want, "{ch} at {degrees}°: {got} against {want}");
-        }
-    }
-}
-
-/// `fold` and `rows` have their own loops apart from `next`'s, and `rows` leaves each row's
-/// empty ends uncomputed.
-#[test]
-fn fold_and_rows_match_next_on_glyphs() {
-    let fold = |bitmap: fontdue::raster::BitmapIter| {
-        bitmap.fold(Vec::new(), |mut v, c| {
-            v.push(c);
-            v
-        })
-    };
-    let rows = |bitmap: fontdue::raster::BitmapIter, width: usize| {
-        let mut image = vec![0; bitmap.len()];
-        bitmap.rows(&mut vec![0; width], |y, x, bytes| {
-            image[y * width + x..][..bytes.len()].copy_from_slice(bytes)
-        });
-        image
-    };
-    for (name, font) in dev_fonts() {
-        let mut canvas = Raster::empty();
-        for index in (0..font.glyph_count()).step_by(7) {
-            let (m, bitmap) = font.rasterize_indexed(&mut canvas, index, 24.0);
-            let want: Vec<u8> = bitmap.clone().collect();
-            assert_eq!(fold(bitmap.clone()), want, "{name} glyph {index} upright");
-            assert_eq!(rows(bitmap, m.width), want, "{name} glyph {index} upright, rows");
-            for degrees in [15, 45, 100, 290] {
-                let r = (degrees as f32).to_radians();
-                let t = Transform::rotation(r.cos(), r.sin());
-                let (m, bitmap) = font.rasterize_indexed_transformed(&mut canvas, index, 24.0, t, (0.3, 0.7));
-                let want: Vec<u8> = bitmap.clone().collect();
-                assert_eq!(fold(bitmap.clone()), want, "{name} glyph {index} at {degrees}°");
-                assert_eq!(rows(bitmap, m.width as usize), want, "{name} glyph {index} at {degrees}°, rows");
-            }
         }
     }
 }
@@ -294,7 +258,7 @@ fn a_store_agrees_when_transformed() {
             let glyph = dynamic.get_glyph_at_index(index);
             let scale = dynamic.scale_factor(20.0);
             let m = fontdue::rasterize_transformed(&mut d, &glyph, scale, t, (0.25, 0.5));
-            let viadyn = collect(d.get_bitmap_iter(), m.width, m.x, m.y);
+            let viadyn = collect(&d.coverage(), m.width, m.x, m.y);
             assert!(generic == viadyn, "store glyph {index} at {degrees}°");
             for k in runtime.keys().chain(generic.keys()) {
                 let e = runtime.get(k).copied().unwrap_or(0).abs_diff(generic.get(k).copied().unwrap_or(0));

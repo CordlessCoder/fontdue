@@ -1,15 +1,12 @@
-//! Isolates the coverage pass that turns raster area deltas into bytes.
-//!
-//! Both arms include the draw phase, since `Raster::draw` is crate-private. Draw costs the same on
-//! either side of a `BitmapIter` change, so the delta between two runs is attributable, but the
-//! absolute numbers are not the cost of the coverage pass alone.
+//! The coverage pass that turns raster area deltas into bytes, apart from the draw before it: the
+//! difference between the `draw` and `coverage` arms.
 
 #[macro_use]
 extern crate criterion;
 
 use criterion::{BenchmarkId, Criterion};
 use fontdue::raster::Raster;
-use fontdue::{Font, FontRepr, FontSettings};
+use fontdue::{rasterize_inner, rasterize_transformed, Columns, Font, FontRepr, FontSettings, Transform};
 use std::hint::black_box;
 
 const MESSAGE: &str = "Sphinx of black quartz, judge my vow.";
@@ -25,61 +22,46 @@ fn setup(c: &mut Criterion) {
             ..FontSettings::default()
         };
         let font = Font::from_bytes(FONT, settings).unwrap();
-
-        // What dev's tests and most callers do: materialise a Vec per glyph. Goes through `next`.
-        group.bench_function(BenchmarkId::from_parameter(format!("collect {}px", size)), |b| {
-            b.iter(|| {
-                let mut canvas = Raster::empty();
-                let mut len = 0;
-                for character in MESSAGE.chars() {
-                    let (_, bitmap) = font.rasterize(&mut canvas, character, size);
-                    len += black_box(bitmap.collect::<Vec<u8>>()).len();
-                }
-                len
-            })
+        let glyphs: Vec<_> =
+            MESSAGE.chars().map(|c| font.get_glyph_at_index(font.lookup_glyph_index(c))).collect();
+        let scale = font.scale_factor(size);
+        // A rotated raster's corners are empty row ends.
+        let turn = Transform::rotation(0.70710677, 0.70710677);
+        let mut canvas = Raster::empty();
+        let mut arm = |name: &str, work: &mut dyn FnMut(&mut Raster)| {
+            group.bench_function(BenchmarkId::from_parameter(format!("{name} {size}px")), |b| {
+                b.iter(|| work(&mut canvas))
+            });
+        };
+        arm("draw", &mut |canvas| {
+            for glyph in &glyphs {
+                black_box(rasterize_inner(canvas, glyph, scale, Columns::Pixel));
+            }
         });
-
-        // Internal iteration, which reaches the `fold` override and allocates nothing.
-        group.bench_function(BenchmarkId::from_parameter(format!("fold {}px", size)), |b| {
-            b.iter(|| {
-                let mut canvas = Raster::empty();
-                let mut sum = 0u64;
-                for character in MESSAGE.chars() {
-                    let (_, bitmap) = font.rasterize(&mut canvas, character, size);
-                    sum += bitmap.fold(0u64, |a, b| a + b as u64);
-                }
-                sum
-            })
+        arm("coverage", &mut |canvas| {
+            for glyph in &glyphs {
+                rasterize_inner(canvas, glyph, scale, Columns::Pixel);
+                black_box(&*canvas.coverage());
+            }
         });
-
-        // A rotated raster, whose corners are empty row ends.
-        let turn = fontdue::Transform::rotation(0.70710677, 0.70710677);
-        group.bench_function(BenchmarkId::from_parameter(format!("fold 45deg {}px", size)), |b| {
-            b.iter(|| {
-                let mut canvas = Raster::empty();
-                let mut sum = 0u64;
-                for character in MESSAGE.chars() {
-                    let (_, bitmap) =
-                        font.rasterize_transformed(&mut canvas, character, size, turn, (0.3, 0.7));
-                    sum += bitmap.fold(0u64, |a, b| a + b as u64);
-                }
-                sum
-            })
+        arm("draw 45deg", &mut |canvas| {
+            for glyph in &glyphs {
+                black_box(rasterize_transformed(canvas, glyph, scale, turn, (0.3, 0.7)));
+            }
         });
-
-        // The same through `rows`, which hands over only each row's covered span.
-        group.bench_function(BenchmarkId::from_parameter(format!("rows 45deg {}px", size)), |b| {
-            let mut row = vec![0u8; 1024];
-            b.iter(|| {
-                let mut canvas = Raster::empty();
-                let mut sum = 0u64;
-                for character in MESSAGE.chars() {
-                    let (_, bitmap) =
-                        font.rasterize_transformed(&mut canvas, character, size, turn, (0.3, 0.7));
-                    bitmap.rows(&mut row, |_, _, bytes| sum += bytes.iter().map(|&c| c as u64).sum::<u64>());
-                }
-                sum
-            })
+        arm("coverage 45deg", &mut |canvas| {
+            for glyph in &glyphs {
+                rasterize_transformed(canvas, glyph, scale, turn, (0.3, 0.7));
+                black_box(&*canvas.coverage());
+            }
+        });
+        arm("rows 45deg", &mut |canvas| {
+            for glyph in &glyphs {
+                rasterize_transformed(canvas, glyph, scale, turn, (0.3, 0.7));
+                canvas.coverage().rows().for_each(|row| {
+                    black_box(row);
+                });
+            }
         });
     }
     group.finish();

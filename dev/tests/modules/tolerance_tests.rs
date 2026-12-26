@@ -42,7 +42,7 @@ fn compare_glyph(cmp: &mut Comparison, font: &Font, name: &str, index: u16, size
 
     let mut canvas = Raster::empty();
     let (metrics, bitmap) = font.rasterize_indexed(&mut canvas, index, size);
-    let rendered = bitmap.collect::<Vec<u8>>();
+    let rendered = bitmap.to_vec();
 
     if metrics.width == 0 || metrics.height == 0 {
         if reference_path.exists() {

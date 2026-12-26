@@ -23,10 +23,10 @@ pub fn main() {
 
 pub fn print_normal(font: &fontdue::Font) {
     let mut canvas = Raster::new(0, 0);
-    let (metrics, mut bitmap) = font.rasterize(&mut canvas, CHARACTER, SIZE);
-    for _ in 0..metrics.height {
-        for _ in 0..metrics.width {
-            let char_s = bitmap.next().unwrap();
+    let (metrics, bitmap) = font.rasterize(&mut canvas, CHARACTER, SIZE);
+    for y in 0..metrics.height {
+        for x in 0..metrics.width {
+            let char_s = bitmap[x + y * metrics.width];
             print!("\x1B[48;2;{};{};{}m   ", char_s, char_s, char_s);
         }
         println!("\x1B[0m");
@@ -36,7 +36,6 @@ pub fn print_normal(font: &fontdue::Font) {
 pub fn print_subpixel(font: &fontdue::Font) {
     let mut canvas = Raster::empty();
     let (metrics, bitmap) = font.rasterize_subpixel(&mut canvas, CHARACTER, SIZE);
-    let bitmap = bitmap.collect::<Vec<u8>>();
     for y in 0..metrics.height {
         for x in (0..metrics.width * 3).step_by(3) {
             let char_r = bitmap[x + y * metrics.width * 3];

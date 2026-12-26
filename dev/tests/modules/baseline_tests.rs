@@ -31,7 +31,7 @@ fn record_local_baseline(font: &Font, name: &str, character_index: u16, size: f3
         }
         return None;
     }
-    let rendered = new_bitmap.collect::<Vec<u8>>();
+    let rendered = new_bitmap.to_vec();
     // Pixels, not file bytes: the encoder's output changes between png versions.
     let reference = decode_png(Path::new(&reference_path));
     if !reference.is_some_and(|(w, h, px)| (w, h) == (metrics.width, metrics.height) && px == rendered) {

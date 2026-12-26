@@ -45,7 +45,7 @@ fn render_common(sizes: &[f32]) {
             for size in sizes {
                 let (m, b) = font.rasterize(&mut canvas, character, *size);
                 check_best_guess_rasterization(
-                    (m, b.collect()),
+                    (m, b.to_vec()),
                     character,
                     font.lookup_glyph_index(character),
                 );
@@ -62,7 +62,7 @@ fn render_all_small() {
         println!("Rendering characters for: {:?}", font);
         for index in 0..font.glyph_count() {
             let (m, b) = font.rasterize_indexed(&mut canvas, index, 8.0);
-            check_best_guess_rasterization((m, b.collect()), ' ', index);
+            check_best_guess_rasterization((m, b.to_vec()), ' ', index);
         }
     }
 }

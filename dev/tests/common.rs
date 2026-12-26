@@ -31,8 +31,8 @@ fn baked_against_runtime(baked: &dyn FontRepr, file: &str, px: f32) -> (u8, usiz
         let (baked_metrics, baked_bitmap) = baked.rasterize_indexed(&mut b, index, px);
         let size = |m: fontdue::Metrics| (m.xmin, m.ymin, m.width, m.height, m.advance_width);
         assert_eq!(size(runtime_metrics), size(baked_metrics), "glyph {index}");
-        for (x, y) in runtime_bitmap.zip(baked_bitmap) {
-            most = most.max(x.abs_diff(y));
+        for (x, y) in runtime_bitmap.iter().zip(&*baked_bitmap) {
+            most = most.max(x.abs_diff(*y));
             moved += (x != y) as usize;
         }
     }
@@ -87,7 +87,7 @@ fn subpixel_raster_has_three_columns_per_pixel() {
     .unwrap();
     let mut raster = fontdue::raster::Raster::empty();
     let (metrics, bitmap) = font.rasterize_subpixel(&mut raster, 'A', 32.0);
-    assert_eq!(bitmap.count(), metrics.width * metrics.height * 3);
+    assert_eq!(bitmap.len(), metrics.width * metrics.height * 3);
 }
 
 #[test]
@@ -101,9 +101,9 @@ fn subpixel_triplet_average_matches_grayscale() {
         for px in [12.0, 32.0, 64.0] {
             let mut raster = fontdue::raster::Raster::empty();
             let (gray_metrics, gray_bitmap) = font.rasterize(&mut raster, character, px);
-            let gray = gray_bitmap.collect::<Vec<u8>>();
+            let gray = gray_bitmap.to_vec();
             let (subpixel_metrics, subpixel_bitmap) = font.rasterize_subpixel(&mut raster, character, px);
-            let subpixel = subpixel_bitmap.collect::<Vec<u8>>();
+            let subpixel = subpixel_bitmap.to_vec();
 
             assert_eq!(subpixel_metrics.width, gray_metrics.width, "{character} at {px}px");
             assert_eq!(subpixel_metrics.height, gray_metrics.height, "{character} at {px}px");
@@ -209,7 +209,7 @@ fn invalid_px_panics_instead_of_writing_out_of_bounds() {
         assert!(
             std::panic::catch_unwind(move || {
                 let mut raster = fontdue::raster::Raster::empty();
-                font.rasterize(&mut raster, 'A', px).1.count()
+                font.rasterize(&mut raster, 'A', px).1.len()
             })
             .is_err(),
             "rasterize should reject px = {px}"
@@ -223,7 +223,7 @@ fn extreme_but_valid_px_still_renders() {
     for px in [0.0, 1.0, 2000.0] {
         let mut raster = fontdue::raster::Raster::empty();
         let (metrics, bitmap) = font.rasterize(&mut raster, 'A', px);
-        assert_eq!(bitmap.count(), metrics.width * metrics.height, "px = {px}");
+        assert_eq!(bitmap.len(), metrics.width * metrics.height, "px = {px}");
     }
 }
 
@@ -343,17 +343,9 @@ fn sources_render_like_stored_lines() {
                 scale,
                 columns,
             );
-            let want: Vec<u8> = want.get_bitmap_iter().collect();
-            assert_eq!(
-                (m, &want),
-                (g, &generic.get_bitmap_iter().collect()),
-                "glyph {index} at {px} px {columns:?}"
-            );
-            assert_eq!(
-                (m, &want),
-                (d, &dynamic.get_bitmap_iter().collect()),
-                "glyph {index} at {px} px {columns:?}"
-            );
+            let want: Vec<u8> = want.coverage().to_vec();
+            assert_eq!((m, &want), (g, &generic.coverage().to_vec()), "glyph {index} at {px} px {columns:?}");
+            assert_eq!((m, &want), (d, &dynamic.coverage().to_vec()), "glyph {index} at {px} px {columns:?}");
         }
     }
 }
@@ -373,8 +365,8 @@ fn store_renders_within_tolerance_of_raw_baked() {
             let (ma, ba) = raw.rasterize_indexed(&mut a, index, px);
             let (mb, bb) = store.rasterize_indexed(&mut b, index, px);
             assert_eq!((ma.width, ma.height), (mb.width, mb.height), "glyph {index} at {px} px");
-            for (x, y) in ba.zip(bb) {
-                let d = x.abs_diff(y);
+            for (x, y) in ba.iter().zip(&*bb) {
+                let d = x.abs_diff(*y);
                 max = max.max(d);
                 sum += d as u64;
                 n += 1;
@@ -394,17 +386,13 @@ fn store_generic_and_dyn_agree() {
     for index in 0..font.glyph_count() {
         for (px, columns) in [(12.0, Pixel), (32.0, Pixel), (32.0, Subpixel)] {
             let generic: Vec<u8> = if columns == Pixel {
-                font.rasterize_indexed(&mut a, index, px).1.collect()
+                font.rasterize_indexed(&mut a, index, px).1.to_vec()
             } else {
-                font.rasterize_indexed_subpixel(&mut a, index, px).1.collect()
+                font.rasterize_indexed_subpixel(&mut a, index, px).1.to_vec()
             };
             let glyph = font.get_glyph_at_index(index);
             fontdue::rasterize_inner(&mut b, &glyph, font.scale_factor(px), columns);
-            assert_eq!(
-                generic,
-                b.get_bitmap_iter().collect::<Vec<u8>>(),
-                "glyph {index} at {px} px {columns:?}"
-            );
+            assert_eq!(generic, b.coverage().to_vec(), "glyph {index} at {px} px {columns:?}");
         }
     }
 }

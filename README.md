@@ -57,6 +57,9 @@ let (metrics, bitmap) = CLOCK_FONT.rasterize(&mut raster, '1', 32.0);
 ### Layout
 The layout API is immature and may see breaking changes. The layout `fontdue` provides is naïve and is only designed to be on par with existing libraries like `glyph_brush`.
 ```rust
+use fontdue::layout::{CoordinateSystem, Layout, LayoutSettings, TextStyle};
+use fontdue::{Font, FontRepr};
+
 // Read the font data.
 let font = include_bytes!("../resources/fonts/Roboto-Regular.ttf") as &[u8];
 // Parse it into the font type.

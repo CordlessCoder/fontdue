@@ -496,6 +496,13 @@ fn corrupt_stores_are_rejected() {
     small[glyphs_at + 5 * g + 3] = 0;
     assert_eq!(store_check(&small), Some(Error::Corrupt));
 
+    // Its place and advance, which the draw would panic on or pass along.
+    for (field, value) in [(1, f32::NAN), (2, f32::NEG_INFINITY), (4, f32::INFINITY)] {
+        let mut far = words.clone();
+        far[glyphs_at + 5 * g + field] = value.to_bits();
+        assert_eq!(store_check(&far), Some(Error::Corrupt), "word {field} of a glyph");
+    }
+
     let mut empty_model = words.clone();
     empty_model[2] = 0;
     assert_eq!(store_check(&empty_model), Some(Error::BadModel));

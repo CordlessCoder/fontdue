@@ -82,7 +82,8 @@ pub enum Error {
     BadModel,
     /// The blob does not start 4-byte aligned in memory, or is not a whole number of words.
     Misaligned,
-    /// Decoding some glyph would read outside the stream or use a pool id past the pool.
+    /// Decoding some glyph would read outside the stream, use a pool id past the pool or leave the
+    /// glyph's bounds, or its place or advance is not finite.
     Corrupt,
 }
 
@@ -419,7 +420,8 @@ fn take<'a>(data: &mut &'a [u32], n: usize) -> Result<&'a [u32], Error> {
 
 impl<'a> Store<'a> {
     /// Parses a store and decodes every glyph once with checked reads. Rejects a store any of
-    /// whose reads would leave the stream, or any of whose points would leave its glyph's bounds.
+    /// whose reads would leave the stream, any of whose points would leave its glyph's bounds, or any
+    /// of whose glyphs has a place or advance that is not finite.
     /// That is what makes the unchecked reads in [`lines`] and drawing the store sound. The walk
     /// costs one decode of the whole font.
     ///
@@ -556,6 +558,10 @@ impl<'a> Store<'a> {
         steps.fast = fast;
         let pool_offsets = take(&mut data, pool_count as usize)?;
         let glyphs = take(&mut data, GLYPH_WORDS * glyph_count as usize)?;
+        let finite = |g: &[u32]| [g[1], g[2], g[4]].iter().all(|&w| f32::from_bits(w).is_finite());
+        if !glyphs.chunks(GLYPH_WORDS).all(finite) {
+            return Err(Error::Corrupt);
+        }
         let stream_words = take(&mut data, 1)?[0] as usize;
         let words = take(&mut data, stream_words)?;
         Ok(Store {

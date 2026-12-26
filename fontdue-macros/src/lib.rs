@@ -445,7 +445,7 @@ fn store_items(
             index: u16,
             px: f32,
         ) -> (::fontdue::Metrics, ::fontdue::raster::BitmapIter<'r>) {
-            ::fontdue::font::rasterize_source_indexed(canvas, &#name, index, px, self.scale_factor(px), 1.0)
+            ::fontdue::font::rasterize_source_indexed(canvas, &#name, index, self.scale_factor(px), ::fontdue::Columns::Pixel)
         }
 
         #[inline]
@@ -455,7 +455,7 @@ fn store_items(
             index: u16,
             px: f32,
         ) -> (::fontdue::Metrics, ::fontdue::raster::BitmapIter<'r>) {
-            ::fontdue::font::rasterize_source_indexed(canvas, &#name, index, px, self.scale_factor(px), 3.0)
+            ::fontdue::font::rasterize_source_indexed(canvas, &#name, index, self.scale_factor(px), ::fontdue::Columns::Subpixel)
         }
 
         #[inline]

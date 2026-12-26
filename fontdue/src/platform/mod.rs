@@ -51,17 +51,6 @@ mod tests {
     }
 
     #[test]
-    fn platform_fract_test() {
-        assert_eq!(fract(-1.5), -0.5);
-        assert_eq!(fract(-1.0), 0.0);
-        assert_eq!(fract(-0.5), -0.5);
-        assert_eq!(fract(0.0), 0.0);
-        assert_eq!(fract(0.5), 0.5);
-        assert_eq!(fract(1.0), 0.0);
-        assert_eq!(fract(1.5), 0.5);
-    }
-
-    #[test]
     fn platform_trunc_test() {
         assert_eq!(trunc(-1.5), -1.0);
         assert_eq!(trunc(-1.0), -1.0);

@@ -2,9 +2,7 @@ use crate::FontResult;
 pub use crate::fontrepr::FontRepr;
 use crate::math::Geometry;
 use crate::outline::{GlyphRef, OutlineInfo, PathSource};
-use crate::platform::{
-    abs, as_i32_unchecked, ceil, ceil_i32_unchecked, floor, floor_i32_unchecked, fract, is_negative,
-};
+use crate::platform::{abs, ceil_i32_unchecked, floor_i32_unchecked};
 use crate::raster::{Lines, Raster, Sink};
 use crate::table::{TableKern, load_gsub};
 use crate::unicode;
@@ -295,77 +293,46 @@ pub(crate) fn convert_name(face: &Face) -> Option<String> {
     None
 }
 
-/// Largest `f32` below `i32::MAX`. Above this `as_i32` saturates instead of converting.
+/// The largest magnitude a float converted to `i32` may have.
 pub(crate) const MAX_DIMENSION: f32 = 2147483520.0;
 
-/// Internal function to generate the metrics, offset_x, and offset_y of the glyph.
+/// The farthest an outline's edges may lie from its pen, and the largest it may be, in pixels: 2^20.
+/// Every conversion of a coordinate then fits `i32`, and rounding moves no point of a raster three
+/// times as wide by a whole pixel, which the raster's slack would not cover.
+const FARTHEST: u32 = 1048576.0f32.to_bits();
+
+/// Where a glyph's bitmap lies, and the subpixel offsets the draw adds to every point. Bounds and
+/// points are scaled by the same `scale * unit`, so a point inside the bounds lands inside the raster.
 ///
 /// # Panics
 ///
-/// If `scale` puts the glyph's bounds outside `i32`. That covers a NaN, infinite or negative
-/// `px`, none of which have a meaningful raster.
-#[doc(hidden)]
-pub fn metrics_raw(scale: f32, glyph: &GlyphRef<'_>, offset: f32) -> (Metrics, f32, f32) {
-    metrics_raw_stretched(scale, &glyph.info(), offset, 1.0)
-}
-
-/// The metrics, and the subpixel offsets the draw adds to every point. Bounds and points are
-/// scaled by the same `scale * unit`, so a point inside the bounds lands inside the raster.
+/// If the glyph reaches farther than 2^20 px. That covers a `scale` that is NaN, infinite or negative.
 #[inline(always)]
-pub(crate) fn metrics_raw_stretched(
-    scale: f32,
-    glyph: &OutlineInfo,
-    offset: f32,
-    stretch: f32,
-) -> (Metrics, f32, f32) {
+pub(crate) fn metrics_raw(scale: f32, glyph: &OutlineInfo) -> (Metrics, f32, f32) {
     let bounds = glyph.bounds.scale(scale * glyph.unit);
+    // Non-negative floats order as their bits do, and a negative or NaN one's are larger still. So
+    // one integer comparison bounds all four, and rejects a negative size.
+    let far = |v: f32| abs(v).to_bits();
+    let farthest =
+        far(bounds.xmin).max(far(bounds.ymin)).max(bounds.width.to_bits()).max(bounds.height.to_bits());
+    if farthest > FARTHEST {
+        out_of_range();
+    }
     // The draw places points down from the glyph's top edge, so `ymin` is the raster's top less
     // its height. Floored from the bottom edge instead, it disagrees by a row wherever rounding
     // puts an edge on the other side of a whole pixel.
-
-    // Below 2^22 every value converted here is under 2^23, where a float has a fraction and its
-    // conversions fit `i32`, so one check replaces the guard in each of six conversions. NaN
-    // fails it. Past it, `outside` does the same arithmetic with the guarded forms.
-    const FAST: f32 = 4194304.0;
-    let fast = abs(bounds.xmin) < FAST
-        && abs(bounds.ymin) < FAST
-        && abs(bounds.width) < FAST
-        && abs(bounds.height) < FAST
-        && abs(offset) < FAST;
-    let ([xmin, ymin, width, height], offset_x, offset_y) = if fast {
-        // SAFETY: every argument is under 2^23 in magnitude, by the check above.
-        let fract = |v: f32| v - unsafe { as_i32_unchecked(v) } as f32;
-        let top = bounds.ymin + bounds.height;
-        let mut offset_x = fract(bounds.xmin + offset);
-        let mut offset_y = fract(-top);
-        // Unlike the guarded `fract`, this one gives -0 for -0; either way no offset is added.
-        if offset_x < 0.0 {
-            offset_x += 1.0;
-        }
-        if offset_y < 0.0 {
-            offset_y += 1.0;
-        }
-        // SAFETY: as above; the offsets are in [0, 1).
-        let (xmin, top, width, height) = unsafe {
-            (
-                floor_i32_unchecked(bounds.xmin),
-                ceil_i32_unchecked(top),
-                ceil_i32_unchecked(bounds.width + offset_x),
-                ceil_i32_unchecked(bounds.height + offset_y),
-            )
-        };
-        let ymin = top - height;
-        // The guarded path's range check, reduced to what can fail below 2^23.
-        if !(width >= 0 && height >= 0 && (0.0..=MAX_DIMENSION).contains(&(width as f32 * stretch))) {
-            out_of_range();
-        }
-        ([xmin, ymin, width, height], offset_x, offset_y)
-    } else {
-        outside(&bounds, offset, stretch)
+    let top_edge = bounds.ymin + bounds.height;
+    // SAFETY: the check above leaves every argument under 2^22 in magnitude; the offsets are in [0, 1].
+    let (xmin, top, width, height, offset_x, offset_y) = unsafe {
+        let (xmin, top) = (floor_i32_unchecked(bounds.xmin), ceil_i32_unchecked(top_edge));
+        let (offset_x, offset_y) = (bounds.xmin - xmin as f32, top as f32 - top_edge);
+        let width = ceil_i32_unchecked(bounds.width + offset_x);
+        let height = ceil_i32_unchecked(bounds.height + offset_y);
+        (xmin, top, width, height, offset_x, offset_y)
     };
     let metrics = Metrics {
         xmin,
-        ymin,
+        ymin: top - height,
         width: width as usize,
         height: height as usize,
         advance_width: scale * glyph.advance_width,
@@ -375,51 +342,29 @@ pub(crate) fn metrics_raw_stretched(
     (metrics, offset_x, offset_y)
 }
 
-/// `metrics_raw_stretched` for bounds or an offset of 2^22 or more, or NaN.
-#[cold]
-fn outside(bounds: &OutlineBounds, offset: f32, stretch: f32) -> ([i32; 4], f32, f32) {
-    let top = bounds.ymin + bounds.height;
-    let mut offset_x = fract(bounds.xmin + offset);
-    let mut offset_y = fract(-top);
-    if is_negative(offset_x) {
-        offset_x += 1.0;
-    }
-    if is_negative(offset_y) {
-        offset_y += 1.0;
-    }
-    let xmin = floor(bounds.xmin);
-    let width = ceil(bounds.width + offset_x);
-    let height = ceil(bounds.height + offset_y);
-    let ymin = ceil(top) - height;
-    // Every later stage trusts these dimensions: `resize` sizes the buffer from them and `add`
-    // indexes it with `get_unchecked_mut`. A px large enough to saturate the width while the
-    // height truncates to zero would size the buffer at three floats and then write past it. The
-    // range check rejects that, and rejects NaN, infinite and negative px with it, because none
-    // of those compare inside the range. It is also what makes the conversions below sound.
-    if !((-MAX_DIMENSION..=MAX_DIMENSION).contains(&xmin)
-        && (-MAX_DIMENSION..=MAX_DIMENSION).contains(&ymin)
-        && (0.0..=MAX_DIMENSION).contains(&width)
-        && (0.0..=MAX_DIMENSION).contains(&height)
-        && (0.0..=MAX_DIMENSION).contains(&(width * stretch)))
-    {
-        out_of_range();
-    }
-    // SAFETY: the range check above bounds all four inside `i32` and rejects NaN.
-    let dimensions = unsafe {
-        [as_i32_unchecked(xmin), as_i32_unchecked(ymin), as_i32_unchecked(width), as_i32_unchecked(height)]
-    };
-    (dimensions, offset_x, offset_y)
-}
-
 #[cold]
 #[inline(never)]
 fn out_of_range() -> ! {
-    panic!("px out of range: this glyph does not fit i32")
+    panic!("px out of range: this glyph reaches farther than 1048576 px")
+}
+
+/// How many columns a raster has for each pixel across.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Columns {
+    /// One, for grayscale coverage.
+    Pixel,
+    /// Three, to read as the red, green and blue of each pixel.
+    Subpixel,
 }
 
 #[inline(always)]
-pub fn rasterize_inner(canvas: &mut Raster<'_>, glyph: &GlyphRef<'_>, scale: f32, stretch: f32) -> Metrics {
-    rasterize_with(canvas, &glyph.info(), scale, stretch, |sink| glyph.draw(sink))
+pub fn rasterize_inner(
+    canvas: &mut Raster<'_>,
+    glyph: &GlyphRef<'_>,
+    scale: f32,
+    columns: Columns,
+) -> Metrics {
+    rasterize_with(canvas, &glyph.info(), scale, columns, |sink| glyph.draw(sink))
 }
 
 /// Rasterizes one glyph of `source`, monomorphized over the source. [`GlyphRef::from_source`] is
@@ -430,13 +375,13 @@ pub fn rasterize_source<S: PathSource + ?Sized>(
     source: &S,
     glyph: u16,
     scale: f32,
-    stretch: f32,
+    columns: Columns,
 ) -> Metrics {
     // Taken before the glyph is measured and the raster sized, not inside the draw. Built after
     // those steps, the iterator's state cost the line walk two registers on Xtensa, reloaded on
     // every cell crossing.
     let points = source.points(glyph);
-    rasterize_with(canvas, &source.info(glyph), scale, stretch, |sink| sink.path(points))
+    rasterize_with(canvas, &source.info(glyph), scale, columns, |sink| sink.path(points))
 }
 
 /// `FontRepr::rasterize_indexed` over a source, generically, for fonts the macro backs with a
@@ -447,15 +392,10 @@ pub fn rasterize_source_indexed<'r, S: PathSource + ?Sized>(
     canvas: &'r mut Raster<'_>,
     source: &S,
     glyph: u16,
-    px: f32,
     scale: f32,
-    stretch: f32,
+    columns: Columns,
 ) -> (Metrics, crate::raster::BitmapIter<'r>) {
-    if px == 0.0 {
-        canvas.resize(0, 0);
-        return (Metrics::default(), canvas.get_bitmap_iter());
-    }
-    let metrics = rasterize_source(canvas, source, glyph, scale, stretch);
+    let metrics = rasterize_source(canvas, source, glyph, scale, columns);
     (metrics, canvas.get_bitmap_iter())
 }
 
@@ -464,17 +404,15 @@ fn rasterize_with(
     canvas: &mut Raster<'_>,
     info: &OutlineInfo,
     scale: f32,
-    stretch: f32,
+    columns: Columns,
     draw: impl FnOnce(&mut Sink<'_, '_>),
 ) -> Metrics {
-    let (metrics, offset_x, offset_y) = metrics_raw_stretched(scale, info, 0.0, stretch);
-    // Ceiling, not truncation. `draw` scales x by `stretch`, so a fractional product still writes
-    // into the column it lands inside, and a truncated width hands `add` a row shorter than it
-    // fills. Only 1.0 and 3.0 reach this today and both are exact, so nothing here is load-bearing
-    // for the shipped paths; it stops the general form from being wrong.
-    // SAFETY: `metrics_raw_stretched` checked this product is in [0, MAX_DIMENSION].
-    let raster_width = unsafe { ceil_i32_unchecked(metrics.width as f32 * stretch) } as usize;
-    let lines = Lines::new(canvas, raster_width, metrics.height);
+    let (metrics, offset_x, offset_y) = metrics_raw(scale, info);
+    let (across, stretch) = match columns {
+        Columns::Pixel => (metrics.width, 1.0),
+        Columns::Subpixel => (3 * metrics.width, 3.0),
+    };
+    let lines = Lines::new(canvas, across, metrics.height);
     let scale = scale * info.unit;
     draw(&mut Sink::new(lines, scale * stretch, scale, offset_x * stretch, offset_y));
     metrics
@@ -659,45 +597,57 @@ mod tests {
     use super::*;
     use crate::LazyFont;
 
-    /// The checked-once path against the guarded one, over values that pass both.
+    /// The bitmap holds the outline where `offset` puts it, and no more than a pixel more on any side.
     #[test]
-    fn metrics_fast_path_matches_guarded() {
-        let values = [
-            -0.0, 0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 7.75, 12.0, 33.3, 1000.0, 4194303.5, -0.25, -1.0, -1.5,
-            -7.75, -33.3, -4194303.5,
+    fn a_bitmap_is_the_least_that_holds_its_outline() {
+        let edges = [
+            -0.0, 0.0, 0.25, 0.5, 1.0, 1.5, 7.75, 12.0, 33.3, 1000.0, 65535.5, -0.25, -1.0, -1.5, -7.75,
+            -33.3, -65535.5, 1e-30, -1e-30,
         ];
-        let mut seed = 0x1234_5678u32;
-        let mut next = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            values[(seed >> 8) as usize % values.len()]
-        };
-        for _ in 0..20000 {
+        for (xmin, ymin) in edges.into_iter().flat_map(|x| edges.map(|y| (x, y))) {
+            for (width, height) in edges.into_iter().flat_map(|w| edges.map(|h| (abs(w), abs(h)))) {
+                let info = OutlineInfo {
+                    bounds: OutlineBounds {
+                        xmin,
+                        ymin,
+                        width,
+                        height,
+                    },
+                    unit: 1.0,
+                    advance_width: 0.0,
+                    advance_height: 0.0,
+                };
+                let (metrics, x, y) = metrics_raw(1.0, &info);
+                assert_eq!(metrics.xmin as f32, xmin.floor(), "{info:?}");
+                assert_eq!((metrics.ymin + metrics.height as i32) as f32, (ymin + height).ceil(), "{info:?}");
+                assert!((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y), "{info:?}: {x} {y}");
+                assert_eq!(metrics.width as f32, (x + width).ceil(), "{info:?}");
+                assert_eq!(metrics.height as f32, (y + height).ceil(), "{info:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bounds_that_are_negative_or_too_far_are_rejected() {
+        let good = [0.0, 0.0, 8.0, 8.0];
+        for (edge, value) in
+            [(0, 1e7), (1, -1e7), (2, 1e7), (2, -1e-3), (3, -8.0), (0, f32::NAN), (3, f32::NAN)]
+        {
+            let mut bounds = good;
+            bounds[edge] = value;
+            let [xmin, ymin, width, height] = bounds;
             let info = OutlineInfo {
                 bounds: OutlineBounds {
-                    xmin: next(),
-                    ymin: next(),
-                    width: abs(next()),
-                    height: abs(next()),
+                    xmin,
+                    ymin,
+                    width,
+                    height,
                 },
                 unit: 1.0,
                 advance_width: 0.0,
                 advance_height: 0.0,
             };
-            let offset = next() / 8.0;
-            let stretch = if next() < 0.0 {
-                3.0
-            } else {
-                1.0
-            };
-            let (metrics, ox, oy) = metrics_raw_stretched(1.0, &info, offset, stretch);
-            let (dimensions, gx, gy) = outside(&info.bounds, offset, stretch);
-            assert_eq!(
-                [metrics.xmin, metrics.ymin, metrics.width as i32, metrics.height as i32],
-                dimensions,
-                "{info:?} offset {offset}"
-            );
-            // As floats: the two differ only in the sign of a zero offset.
-            assert!(ox == gx && oy == gy, "{info:?} offset {offset}: {ox} {oy} against {gx} {gy}");
+            assert!(std::panic::catch_unwind(|| metrics_raw(1.0, &info)).is_err(), "{bounds:?}");
         }
     }
 

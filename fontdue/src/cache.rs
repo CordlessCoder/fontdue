@@ -1,9 +1,9 @@
 //! A cache of decoded glyphs that wraps any font.
 
-use crate::font::{LineMetrics, Metrics, metrics_raw_stretched};
+use crate::font::{LineMetrics, Metrics, metrics_raw};
 use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathGlyph};
 use crate::raster::{BitmapIter, Raster};
-use crate::{FontRepr, OutlineBounds, Transform, TransformedMetrics};
+use crate::{Columns, FontRepr, OutlineBounds, Transform, TransformedMetrics};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::marker::PhantomData;
@@ -403,7 +403,7 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
 
     fn metrics_indexed(&self, index: u16, px: f32) -> Metrics {
         let scale = self.scale_factor(px);
-        metrics_raw_stretched(scale, &self.with_entry(index, |g| g.info()), 0.0, 1.0).0
+        metrics_raw(scale, &self.with_entry(index, |g| g.info())).0
     }
 
     fn rasterize_indexed<'r>(
@@ -412,7 +412,7 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
         index: u16,
         px: f32,
     ) -> (Metrics, BitmapIter<'r>) {
-        self.upright(canvas, index, px, 1.0)
+        self.upright(canvas, index, px, Columns::Pixel)
     }
 
     fn rasterize_indexed_subpixel<'r>(
@@ -421,7 +421,7 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
         index: u16,
         px: f32,
     ) -> (Metrics, BitmapIter<'r>) {
-        self.upright(canvas, index, px, 3.0)
+        self.upright(canvas, index, px, Columns::Subpixel)
     }
 
     fn rasterize_indexed_transformed<'r>(
@@ -449,14 +449,10 @@ impl<F: FontRepr> Cached<'_, F> {
         canvas: &'r mut Raster<'_>,
         index: u16,
         px: f32,
-        stretch: f32,
+        columns: Columns,
     ) -> (Metrics, BitmapIter<'r>) {
-        if px == 0.0 {
-            canvas.resize(0, 0);
-            return (Metrics::default(), canvas.get_bitmap_iter());
-        }
         let scale = self.scale_factor(px);
-        let metrics = self.with_entry(index, |g| crate::rasterize_inner(canvas, g, scale, stretch));
+        let metrics = self.with_entry(index, |g| crate::rasterize_inner(canvas, g, scale, columns));
         (metrics, canvas.get_bitmap_iter())
     }
 }

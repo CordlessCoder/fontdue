@@ -1,5 +1,6 @@
 pub mod modules;
 
+use fontdue::Columns::{Pixel, Subpixel};
 use fontdue::{Font, FontRepr, FontSettings};
 use fontdue_macros::fontdue_font_from_file;
 
@@ -88,28 +89,6 @@ fn subpixel_triplet_average_matches_grayscale() {
             let mean_diff = total_diff / gray.len() as f32;
             assert!(max_diff <= 1.0, "{character} at {px}px max diff {max_diff}");
             assert!(mean_diff < 0.1, "{character} at {px}px mean diff {mean_diff}");
-        }
-    }
-}
-
-#[test]
-fn stretched_raster_covers_every_column_it_writes() {
-    let font = Font::from_bytes(
-        &include_bytes!("../resources/fonts/Roboto-Regular.ttf")[..],
-        FontSettings::default(),
-    )
-    .unwrap();
-    let glyph = font.get_glyph_at_index(font.lookup_glyph_index('W'));
-    // 1.0 and 3.0 are the only stretches the public entry points use and both land on whole
-    // columns. 1.5 and 2.5 do not, and `rasterize_inner` is reachable on its own.
-    for stretch in [1.0f32, 1.5, 2.5, 3.0] {
-        for px in [101.0f32, 202.0] {
-            let scale = font.scale_factor(px);
-            let mut raster = fontdue::raster::Raster::empty();
-            let metrics = fontdue::rasterize_inner(&mut raster, &glyph, scale, stretch);
-            let columns = raster.get_bitmap_iter().count() / metrics.height;
-            let needed = (metrics.width as f32 * stretch).ceil() as usize;
-            assert_eq!(columns, needed, "stretch {stretch} at {px}px");
         }
     }
 }
@@ -276,27 +255,27 @@ fn sources_render_like_stored_lines() {
         fontdue::raster::Raster::empty(),
     );
     for index in 0..font.glyph_count() {
-        for (px, stretch) in [(12.0, 1.0), (32.0, 1.0), (32.0, 3.0)] {
+        for (px, columns) in [(12.0, Pixel), (32.0, Pixel), (32.0, Subpixel)] {
             let scale = font.scale_factor(px);
             let stored = font.get_glyph_at_index(index);
-            let m = fontdue::rasterize_inner(&mut want, &stored, scale, stretch);
-            let g = fontdue::rasterize_source(&mut generic, &source, index, scale, stretch);
+            let m = fontdue::rasterize_inner(&mut want, &stored, scale, columns);
+            let g = fontdue::rasterize_source(&mut generic, &source, index, scale, columns);
             let d = fontdue::rasterize_inner(
                 &mut dynamic,
                 &fontdue::GlyphRef::from_source(&source, index),
                 scale,
-                stretch,
+                columns,
             );
             let want: Vec<u8> = want.get_bitmap_iter().collect();
             assert_eq!(
                 (m, &want),
                 (g, &generic.get_bitmap_iter().collect()),
-                "glyph {index} at {px} px x{stretch}"
+                "glyph {index} at {px} px {columns:?}"
             );
             assert_eq!(
                 (m, &want),
                 (d, &dynamic.get_bitmap_iter().collect()),
-                "glyph {index} at {px} px x{stretch}"
+                "glyph {index} at {px} px {columns:?}"
             );
         }
     }
@@ -336,18 +315,18 @@ fn store_generic_and_dyn_agree() {
     let font = StoreRoboto;
     let (mut a, mut b) = (fontdue::raster::Raster::empty(), fontdue::raster::Raster::empty());
     for index in 0..font.glyph_count() {
-        for (px, stretch) in [(12.0, 1.0), (32.0, 1.0), (32.0, 3.0)] {
-            let generic: Vec<u8> = if stretch == 1.0 {
+        for (px, columns) in [(12.0, Pixel), (32.0, Pixel), (32.0, Subpixel)] {
+            let generic: Vec<u8> = if columns == Pixel {
                 font.rasterize_indexed(&mut a, index, px).1.collect()
             } else {
                 font.rasterize_indexed_subpixel(&mut a, index, px).1.collect()
             };
             let glyph = font.get_glyph_at_index(index);
-            fontdue::rasterize_inner(&mut b, &glyph, font.scale_factor(px), stretch);
+            fontdue::rasterize_inner(&mut b, &glyph, font.scale_factor(px), columns);
             assert_eq!(
                 generic,
                 b.get_bitmap_iter().collect::<Vec<u8>>(),
-                "glyph {index} at {px} px x{stretch}"
+                "glyph {index} at {px} px {columns:?}"
             );
         }
     }

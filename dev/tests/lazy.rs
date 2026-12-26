@@ -98,7 +98,8 @@ fn dynamic_glyphs_render_like_the_overrides() {
         let index = lazy.lookup_glyph_index(c);
         let scale = lazy.scale_factor(24.0);
         let (m, want) = lazy.rasterize_indexed(&mut a, index, 24.0);
-        let n = fontdue::rasterize_inner(&mut b, &lazy.get_glyph_at_index(index), scale, 1.0);
+        let n =
+            fontdue::rasterize_inner(&mut b, &lazy.get_glyph_at_index(index), scale, fontdue::Columns::Pixel);
         assert_eq!(m, n, "{c:?}");
         assert!(want.eq(b.get_bitmap_iter()), "{c:?}");
     }

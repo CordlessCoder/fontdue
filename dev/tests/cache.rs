@@ -32,7 +32,7 @@ fn render(font: &dyn FontRepr, canvas: &mut Raster, index: u16) -> Vec<Vec<u8>> 
     out.push(bitmap.collect());
     let glyph = font.get_glyph_at_index(index);
     out.push(format!("{:?}", glyph.info()).into_bytes());
-    fontdue::rasterize_inner(canvas, &glyph, font.scale_factor(16.0), 1.0);
+    fontdue::rasterize_inner(canvas, &glyph, font.scale_factor(16.0), fontdue::Columns::Pixel);
     out.push(canvas.get_bitmap_iter().collect());
     out
 }

@@ -5,7 +5,7 @@ use crate::font::{
 };
 use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathGlyph, each_contour};
 use crate::raster::{BitmapIter, Raster};
-use crate::{FontRepr, FontResult, FontSettings, Glyph, Transform, TransformedMetrics};
+use crate::{Columns, FontRepr, FontResult, FontSettings, Glyph, Transform, TransformedMetrics};
 use alloc::string::String;
 use ttf_parser::kern::{Format, Subtable0};
 use ttf_parser::{Face, GlyphId};
@@ -142,7 +142,7 @@ impl FontRepr for LazyFont<'_> {
 
     fn metrics_indexed(&self, index: u16, px: f32) -> Metrics {
         let scale = self.scale_factor(px);
-        metrics_raw(scale, &GlyphRef::from_glyph(&self.glyph(index)), 0.0).0
+        metrics_raw(scale, &GlyphRef::from_glyph(&self.glyph(index)).info()).0
     }
 
     fn rasterize_indexed<'r>(
@@ -151,7 +151,7 @@ impl FontRepr for LazyFont<'_> {
         index: u16,
         px: f32,
     ) -> (Metrics, BitmapIter<'r>) {
-        rasterize_upright(self, canvas, index, px, 1.0)
+        rasterize_upright(self, canvas, index, px, Columns::Pixel)
     }
 
     fn rasterize_indexed_subpixel<'r>(
@@ -160,7 +160,7 @@ impl FontRepr for LazyFont<'_> {
         index: u16,
         px: f32,
     ) -> (Metrics, BitmapIter<'r>) {
-        rasterize_upright(self, canvas, index, px, 3.0)
+        rasterize_upright(self, canvas, index, px, Columns::Subpixel)
     }
 
     fn rasterize_indexed_transformed<'r>(
@@ -188,14 +188,10 @@ fn rasterize_upright<'r>(
     canvas: &'r mut Raster<'_>,
     index: u16,
     px: f32,
-    stretch: f32,
+    columns: Columns,
 ) -> (Metrics, BitmapIter<'r>) {
-    if px == 0.0 {
-        canvas.resize(0, 0);
-        return (Metrics::default(), canvas.get_bitmap_iter());
-    }
     let scale = font.scale_factor(px);
     let glyph = font.glyph(index);
-    let metrics = crate::rasterize_inner(canvas, &GlyphRef::from_glyph(&glyph), scale, stretch);
+    let metrics = crate::rasterize_inner(canvas, &GlyphRef::from_glyph(&glyph), scale, columns);
     (metrics, canvas.get_bitmap_iter())
 }

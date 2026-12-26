@@ -37,9 +37,7 @@ pub use crate::baked::{BakedFont, CharRun, GridEvents, GridGlyph, GridParts, Gri
 pub use crate::cache::Cached;
 pub use crate::font::*;
 pub use crate::lazy::LazyFont;
-pub use crate::outline::{
-    GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathGlyph, PathSource, SMALLEST_COORDINATE,
-};
+pub use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathSource, SMALLEST_COORDINATE};
 pub use crate::path::{
     Flatten, MAX_CURVE_SEGMENTS, PathCommand, Transform, TransformedMetrics, flatten, rasterize_path,
     rasterize_path_clipped,

@@ -2,7 +2,7 @@
 
 use crate::font::LineMetrics;
 use crate::fontrepr::with_glyph;
-use crate::outline::{GlyphRef, OutlineInfo, PathEvent, PathGlyph};
+use crate::outline::{GlyphRef, OutlineInfo, PathEvent};
 use crate::{FontRepr, OutlineBounds};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -92,11 +92,8 @@ impl Decoded {
 fn glyph_ref<'a>(info: OutlineInfo, points: &'a [[f32; 2]], contours: &'a [u32]) -> GlyphRef<'a> {
     // SAFETY: every caller's points and info were copied from one `GlyphRef`, whose construction
     // promised every point inside its bounds with no coordinate between zero and
-    // `SMALLEST_COORDINATE`. The unit carries over in `info`, which `metrics_raw` and the draws
-    // read from the `GlyphRef`, not from `PathGlyph`.
-    let glyph =
-        unsafe { PathGlyph::new(points, contours, info.bounds, info.advance_width, info.advance_height) };
-    GlyphRef::from(glyph).with_info(info)
+    // `SMALLEST_COORDINATE`.
+    unsafe { GlyphRef::from_points(points, contours, info) }
 }
 
 impl<'c, F: FontRepr> Cached<'c, F> {

@@ -2,8 +2,7 @@
 //!
 //! The raster writes without bounds checks, and an upright glyph is drawn without clamping, so
 //! every glyph carries a promise that every point lies inside its bounds. Glyphs `Font` outlines
-//! keep it by construction. Points stored elsewhere, such as the macro's, promise it through
-//! [`PathGlyph::new`], and sources that decode their own outlines promise it by implementing
+//! keep it by construction, and sources that hold or decode their own promise it by implementing
 //! [`OutlineSource`].
 
 use crate::raster::Sink;
@@ -70,67 +69,6 @@ pub unsafe trait PathSource: OutlineSource {
         Self: 'a;
 
     fn points(&self, glyph: u16) -> Self::Points<'_>;
-}
-
-/// A glyph stored as contours of points, as `Font` and the macro keep them.
-#[derive(Clone, Copy)]
-pub struct PathGlyph<'p> {
-    points: &'p [[f32; 2]],
-    contours: &'p [u32],
-    bounds: OutlineBounds,
-    advance_width: f32,
-    advance_height: f32,
-}
-
-impl<'p> PathGlyph<'p> {
-    /// `contours` holds the end index in `points` of each contour, in order.
-    ///
-    /// # Safety
-    ///
-    /// Every point must lie inside `[0, width] x [0, height]` of `bounds`, and every coordinate
-    /// must be zero or at least [`SMALLEST_COORDINATE`]. The raster writes without bounds checks.
-    pub const unsafe fn new(
-        points: &'p [[f32; 2]],
-        contours: &'p [u32],
-        bounds: OutlineBounds,
-        advance_width: f32,
-        advance_height: f32,
-    ) -> Self {
-        PathGlyph {
-            points,
-            contours,
-            bounds,
-            advance_width,
-            advance_height,
-        }
-    }
-
-    #[inline(always)]
-    pub fn from_glyph(glyph: &'p Glyph) -> Self {
-        // SAFETY: `Font` outlines every `Glyph`, and `Geometry::finalize` places its points inside
-        // the bounds it records and flushes coordinates below `SMALLEST_COORDINATE` to zero.
-        unsafe {
-            Self::new(&glyph.points, &glyph.contours, glyph.bounds, glyph.advance_width, glyph.advance_height)
-        }
-    }
-
-    pub fn points(&self) -> &'p [[f32; 2]] {
-        self.points
-    }
-
-    pub fn contours(&self) -> &'p [u32] {
-        self.contours
-    }
-
-    #[inline(always)]
-    pub fn info(&self) -> OutlineInfo {
-        OutlineInfo {
-            bounds: self.bounds,
-            unit: 1.0,
-            advance_width: self.advance_width,
-            advance_height: self.advance_height,
-        }
-    }
 }
 
 /// A point as an outline table keeps it.
@@ -256,9 +194,36 @@ enum Outline<'a> {
 }
 
 impl<'a> GlyphRef<'a> {
+    /// `contours` holds the end index in `points` of each contour, in order.
+    ///
+    /// # Safety
+    ///
+    /// Every point must lie inside `[0, width] x [0, height]` of `info`'s bounds, and every coordinate
+    /// must be zero or at least [`SMALLEST_COORDINATE`]. The raster writes without bounds checks.
+    #[inline(always)]
+    pub(crate) unsafe fn from_points(points: &'a [[f32; 2]], contours: &'a [u32], info: OutlineInfo) -> Self {
+        GlyphRef {
+            info,
+            outline: Outline::Path(points, contours),
+        }
+    }
+
     #[inline(always)]
     pub fn from_glyph(glyph: &'a Glyph) -> Self {
-        PathGlyph::from_glyph(glyph).into()
+        // SAFETY: `Font` outlines every `Glyph`, and `Geometry::finalize` places its points inside
+        // the bounds it records and flushes coordinates below `SMALLEST_COORDINATE` to zero.
+        unsafe {
+            Self::from_points(
+                &glyph.points,
+                &glyph.contours,
+                OutlineInfo {
+                    bounds: glyph.bounds,
+                    unit: 1.0,
+                    advance_width: glyph.advance_width,
+                    advance_height: glyph.advance_height,
+                },
+            )
+        }
     }
 
     /// One glyph of a source, drawn through dynamic dispatch. [`crate::rasterize_source`] is the
@@ -312,16 +277,6 @@ impl<'a> GlyphRef<'a> {
         match self.outline {
             Outline::Path(points, contours) => sink.contours(points, contours),
             Outline::Source(source, glyph) => sink.source(source, glyph),
-        }
-    }
-}
-
-impl<'p> From<PathGlyph<'p>> for GlyphRef<'p> {
-    #[inline(always)]
-    fn from(glyph: PathGlyph<'p>) -> Self {
-        GlyphRef {
-            info: glyph.info(),
-            outline: Outline::Path(glyph.points, glyph.contours),
         }
     }
 }

@@ -43,11 +43,19 @@ impl Transform {
 
     /// Turns clockwise on screen for a positive angle, since y grows down. The caller supplies
     /// the angle's cosine and sine.
+    ///
+    /// # Panics
+    ///
+    /// As [`new`](Transform::new) does, if they are not finite or are both zero.
     pub fn rotation(cos: f32, sin: f32) -> Transform {
         Transform::new(cos, -sin, sin, cos)
     }
 
     /// This transform, then `next`: the product `next · self`.
+    ///
+    /// # Panics
+    ///
+    /// As [`new`](Transform::new) does, if the product overflows or its determinant rounds to zero.
     pub fn then(self, next: Transform) -> Transform {
         let [a, b, c, d] = self.m;
         let [p, q, r, s] = next.m;
@@ -104,7 +112,7 @@ impl Affine {
 pub(crate) trait Outline {
     fn each(self, f: impl FnMut(PathEvent));
 
-    /// The first `n` events only. A streamed source stops decoding after them.
+    /// The first `n` events only. An iterator stops decoding after them; a `dyn` source cannot.
     fn each_first(self, n: usize, f: impl FnMut(PathEvent));
 }
 
@@ -169,7 +177,7 @@ pub(crate) fn fill(
         (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     // The last `RING` points, placed, with whether each starts a contour: point `i` is in slot
     // `i % RING`. A path that fits is visited once, and one that does not is visited again only up
-    // to where the ring starts, so a streamed source decodes nothing after that twice. Written
+    // to where the ring starts, so an iterator decodes nothing after that twice. Written
     // before read, in slots `first..count` modulo `RING`.
     let mut ring = [MaybeUninit::<([f32; 2], bool)>::uninit(); RING];
     let mut count = 0;
@@ -296,7 +304,9 @@ pub(crate) fn fill(
 /// `transform.apply` of it. A contour that does not end on its first point is closed with a
 /// segment back to it, and a `LineTo` with no contour open starts one. Pixels are filled by the
 /// nonzero rule, with partial coverage at the edges. Every point is clamped into the raster, so any
-/// path is safe to draw.
+/// path is safe to draw. About a million pixels from the pen, a float no longer holds a fraction
+/// of a pixel well enough to close a contour of over 256 points exactly, and faint coverage can leak
+/// along its rows.
 ///
 /// # Panics
 ///

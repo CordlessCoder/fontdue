@@ -61,6 +61,27 @@ fn a_baked_font_too_fine_for_16_bits_is_rounded() {
     }
 }
 
+// The one font here with metrics for vertical text.
+fontdue_font_from_file!(BAKED_NUSHU, "../resources/fonts/NotoTraditionalNushu-subset.ttf", scale: 32);
+fontdue_font_from_file!(STORE_NUSHU, "../resources/fonts/NotoTraditionalNushu-subset.ttf", scale: 32, store: true);
+
+#[test]
+fn a_baked_font_keeps_its_name_and_line_metrics() {
+    let nushu = &include_bytes!("../resources/fonts/NotoTraditionalNushu-subset.ttf")[..];
+    let nushu = Font::from_bytes(nushu, FontSettings::default()).unwrap();
+    assert!(nushu.vertical_line_metrics(1.0).is_some());
+    assert_ne!(nushu.metrics('-', 20.0).advance_height, 0.0);
+    let (runtime, baked): (_, [&dyn FontRepr; 2]) = (&nushu, [&BAKED_NUSHU, &STORE_NUSHU]);
+    for baked in baked {
+        assert_eq!(baked.name(), runtime.name());
+        assert_eq!(baked.horizontal_line_metrics(20.0), runtime.horizontal_line_metrics(20.0));
+        assert_eq!(baked.vertical_line_metrics(20.0), runtime.vertical_line_metrics(20.0));
+        for glyph in 0..runtime.glyph_count() {
+            assert_eq!(baked.metrics_indexed(glyph, 20.0), runtime.metrics_indexed(glyph, 20.0));
+        }
+    }
+}
+
 #[test]
 fn baked_subset_contains_only_requested_characters() {
     let baked = &BAKED_ROBOTO_ASCII;
@@ -532,6 +553,26 @@ fn corrupt_stores_are_rejected() {
     assert_eq!(store_check(&narrow), None);
     narrow[pool + 1 + 3] = 4 | 7 << 16;
     assert_eq!(store_check(&narrow), Some(Error::Corrupt));
+    // The contour starts outside them, and its one step comes inside.
+    let mut start = encode::encode(&[one_contour(vec![(5, 7), (0, 0)], 5, 7)], 4);
+    assert_eq!(store_check(&start), None);
+    start[pool + 1 + 3] = 4 | 7 << 16;
+    assert_eq!(store_check(&start), Some(Error::Corrupt));
+
+    // The first word's fields, one at a time: the version, the grid's shift, and the widths of an id and
+    // of a coordinate.
+    for (field, value) in [(0, 0), (1, 17), (2, 0), (2, 17), (3, 0), (3, 17)] {
+        let mut head = still[0].to_le_bytes();
+        head[field] = value;
+        let mut bad = still.clone();
+        bad[0] = u32::from_le_bytes(head);
+        let error = if field == 0 {
+            Error::Version
+        } else {
+            Error::BadModel
+        };
+        assert_eq!(store_check(&bad), Some(error), "field {field} set to {value}");
+    }
 }
 
 /// A store decodes to the points it was given, by each way a step is coded: whole in the lookahead

@@ -26,7 +26,7 @@ pub fn load_gsub(face: &Face, indices_to_load: &mut HashSet<u16>) {
                                     records,
                                 } => {
                                     for record in records {
-                                        for id in record.start.0..record.end.0 {
+                                        for id in record.start.0..=record.end.0 {
                                             indices_to_load.insert((id as i32 + delta as i32) as u16);
                                         }
                                     }
@@ -70,5 +70,32 @@ pub fn load_gsub(face: &Face, indices_to_load: &mut HashSet<u16>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+    use ttf_parser::RawFaceTables;
+
+    #[test]
+    fn a_range_of_glyphs_includes_its_last() {
+        // The header with empty script and feature lists; a list of one lookup, of one single
+        // substitution, which adds 5; and its coverage, the range from 1 to 3.
+        let gsub = [&[1u16, 0, 10, 12, 14, 0, 0][..], &[1, 4, 1, 0, 1, 8, 1, 6, 5], &[2, 1, 1, 3, 0]];
+        let gsub: Vec<u8> = gsub.concat().into_iter().flat_map(u16::to_be_bytes).collect();
+        let mut head = [0; 54];
+        head[18] = 4;
+        let face = Face::from_raw_tables(RawFaceTables {
+            head: &head,
+            hhea: &[0; 36],
+            maxp: &[0, 0, 0x50, 0, 0, 9],
+            gsub: Some(&gsub),
+            ..RawFaceTables::default()
+        });
+        let mut loaded = HashSet::new();
+        load_gsub(&face.unwrap(), &mut loaded);
+        assert_eq!(loaded, HashSet::from_iter([6, 7, 8]));
     }
 }

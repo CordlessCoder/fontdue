@@ -1,6 +1,5 @@
 mod gsub;
 mod kern;
-pub mod parse;
 
 pub use self::gsub::load_gsub;
-pub use self::kern::*;
+pub use self::kern::{horizontal_kerning, kerned_pairs};

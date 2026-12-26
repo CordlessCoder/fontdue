@@ -4,7 +4,7 @@ use crate::math::Geometry;
 use crate::outline::{GlyphRef, OutlineInfo, PathSource};
 use crate::platform::{abs, ceil_i32_unchecked, floor_i32_unchecked};
 use crate::raster::{Lines, Raster, Sink};
-use crate::table::{TableKern, load_gsub};
+use crate::table::{horizontal_kerning, kerned_pairs, load_gsub};
 use crate::unicode;
 use crate::{HashMap, HashSet};
 use alloc::string::String;
@@ -13,7 +13,7 @@ use alloc::vec::*;
 use core::hash::{Hash, Hasher};
 use core::num::NonZeroU16;
 use core::ops::Deref;
-use ttf_parser::{Face, FaceParsingError, GlyphId, Tag, cmap};
+use ttf_parser::{Face, FaceParsingError, GlyphId, cmap};
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -405,12 +405,11 @@ impl Font {
         };
         let name = convert_name(&face);
 
-        // Optionally get kerning values for the font. This should be a try block in the future.
-        let horizontal_kern: Option<HashMap<u32, i16>> = (|| {
-            let table: &[u8] = face.raw_face().table(Tag::from_bytes(&b"kern"))?;
-            let table: TableKern = TableKern::new(table)?;
-            Some(table.horizontal_mappings)
-        })();
+        let horizontal_kern = face
+            .tables()
+            .kern
+            .and_then(horizontal_kerning)
+            .map(|kerning| kerned_pairs(&kerning, face.number_of_glyphs()));
 
         // Collect all the unique codepoint to glyph mappings.
         let glyph_count = face.number_of_glyphs();

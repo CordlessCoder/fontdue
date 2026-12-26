@@ -21,14 +21,37 @@ A **non-goal** of this library is to be allocation free and have a fast, "zero c
 Some other examples can be found under ./dev/examples.
 
 ### Rasterization
-The rasterization API should not see major changes in the near future.
+Glyphs are drawn in a `Raster`, which you keep and reuse, so drawing only allocates when a glyph is larger than any before it.
 ```rust
+use fontdue::{Font, FontRepr, FontSettings, raster::Raster};
+
 // Read the font data.
-let font = include_bytes!("../resources/Roboto-Regular.ttf") as &[u8];
+let font = include_bytes!("../resources/fonts/Roboto-Regular.ttf") as &[u8];
 // Parse it into the font type.
-let font = fontdue::Font::from_bytes(font, fontdue::FontSettings::default()).unwrap();
+let font = Font::from_bytes(font, FontSettings::default()).unwrap();
 // Rasterize and get the layout metrics for the letter 'g' at 17px.
-let (metrics, bitmap) = font.rasterize('g', 17.0);
+let mut raster = Raster::empty();
+let (metrics, bitmap) = font.rasterize(&mut raster, 'g', 17.0);
+// The bitmap is a byte a pixel, in the raster's memory. Print each row's covered part.
+for (y, x, coverage) in bitmap.rows() {
+    println!("row {y} from column {x}: {coverage:?}");
+}
+```
+
+### Fonts baked at compile time
+On a microcontroller you may not have the memory to parse a font, or a file system to read it from. `fontdue_font_from_file!`, from the `fontdue-macros` crate, parses it while your program compiles and declares it as a static, which stays in flash and draws like any other font.
+```rust
+use fontdue::{FontRepr, raster::Raster};
+use fontdue_macros::fontdue_font_from_file;
+
+// The path is relative to this file. `scale` is the size the curves are smooth at, and `chars` keeps
+// only the characters you need.
+fontdue_font_from_file!(CLOCK_FONT, "../resources/fonts/Roboto-Regular.ttf", scale: 32, chars: "0123456789:");
+
+// How much room the text takes, before drawing any of it.
+let ink = CLOCK_FONT.measure("12:45", 32.0);
+let mut raster = Raster::empty();
+let (metrics, bitmap) = CLOCK_FONT.rasterize(&mut raster, '1', 32.0);
 ```
 
 ### Layout
@@ -38,8 +61,8 @@ The layout API is immature and may see breaking changes. The layout `fontdue` pr
 let font = include_bytes!("../resources/fonts/Roboto-Regular.ttf") as &[u8];
 // Parse it into the font type.
 let roboto_regular = Font::from_bytes(font, fontdue::FontSettings::default()).unwrap();
-// The list of fonts that will be used during layout.
-let fonts = &[roboto_regular];
+// The list of fonts that will be used during layout. Baked fonts can go in it too.
+let fonts: &[&dyn FontRepr] = &[&roboto_regular];
 // Create a layout context. Laying out text needs some heap allocations; reusing this context
 // reduces the need to reallocate space. We inform layout of which way the Y axis points here.
 let mut layout = Layout::new(CoordinateSystem::PositiveYUp);
@@ -56,7 +79,7 @@ layout.append(fonts, &TextStyle::new("world!", 40.0, 0));
 println!("{:?}", layout.glyphs());
 
 // If you wanted to attached metadata based on the TextStyle to the glyphs returned in the
-// glyphs() function, you can use the TextStyle::with_metadata function. In this example, the
+// glyphs() function, you can use the TextStyle::with_user_data function. In this example, the
 // Layout type is now parameterized with u8 (Layout<u8>). All styles need to share the same
 // metadata type.
 let mut layout = Layout::new(CoordinateSystem::PositiveYUp);

@@ -162,6 +162,11 @@ pub struct FontSettings {
     /// i.e. `Font::raserize_indexed`, as singular characters do not have enough context to be
     /// substituted.
     pub load_substitutions: bool,
+    /// The default is true. Whether pairs of glyphs are kerned, by the `kern` feature of the font's
+    /// `GPOS` table if it has one for Latin text or for any other script, or else by its `kern` table.
+    /// Measuring a line and [`PenOffsets`](crate::PenOffsets) use it. [`Layout`](crate::layout::Layout)
+    /// does not kern.
+    pub kerning: bool,
 }
 
 impl Default for FontSettings {
@@ -170,6 +175,7 @@ impl Default for FontSettings {
             collection_index: 0,
             scale: 40.0,
             load_substitutions: true,
+            kerning: true,
         }
     }
 }
@@ -405,7 +411,7 @@ impl Font {
         };
         let name = convert_name(&face);
 
-        let kerning = FileKerning::new(&face);
+        let kerning = settings.kerning.then(|| FileKerning::new(&face)).flatten();
         let kerning =
             kerning.map_or_else(Default::default, |file| ClassKerning::new(&file, face.number_of_glyphs()));
 

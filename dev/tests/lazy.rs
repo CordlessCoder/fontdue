@@ -134,17 +134,24 @@ fn kerns_as_harfbuzz_does() {
     let files = dev_font_files();
     for (name, pairs, sum) in fonts {
         let (_, data) = files.iter().find(|(file, _)| file == name).unwrap();
-        let eager = Font::from_bytes(&data[..], FontSettings::default()).unwrap();
-        let lazy = LazyFont::from_bytes(data, FontSettings::default()).unwrap();
-        let kerned = [&eager as &dyn FontRepr, &lazy].map(|font| {
-            let glyph = |character| font.lookup_glyph_index(character);
-            let pairs = (' '..='~').flat_map(|left| (' '..='~').map(move |right| (left, right)));
-            let values: Vec<i32> = pairs
-                .filter_map(|(left, right)| font.kerning(glyph(left), glyph(right)))
-                .map(i32::from)
-                .collect();
-            (values.len(), values.iter().sum::<i32>())
-        });
-        assert_eq!(kerned, [(pairs, sum); 2], "{name}");
+        let kerned = |kerning| {
+            let settings = FontSettings {
+                kerning,
+                ..FontSettings::default()
+            };
+            let eager = Font::from_bytes(&data[..], settings).unwrap();
+            let lazy = LazyFont::from_bytes(data, settings).unwrap();
+            [&eager as &dyn FontRepr, &lazy].map(|font| {
+                let glyph = |character| font.lookup_glyph_index(character);
+                let pairs = (' '..='~').flat_map(|left| (' '..='~').map(move |right| (left, right)));
+                let values: Vec<i32> = pairs
+                    .filter_map(|(left, right)| font.kerning(glyph(left), glyph(right)))
+                    .map(i32::from)
+                    .collect();
+                (values.len(), values.iter().sum::<i32>())
+            })
+        };
+        assert_eq!(kerned(true), [(pairs, sum); 2], "{name}");
+        assert_eq!(kerned(false), [(0, 0); 2], "{name}");
     }
 }

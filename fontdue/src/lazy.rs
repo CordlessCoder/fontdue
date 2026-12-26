@@ -49,7 +49,7 @@ impl<'a> LazyFont<'a> {
                 face.line_gap(),
             )),
             vertical_line_metrics,
-            kerning: FileKerning::new(&face),
+            kerning: settings.kerning.then(|| FileKerning::new(&face)).flatten(),
             face,
         })
     }

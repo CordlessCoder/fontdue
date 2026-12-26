@@ -194,6 +194,8 @@ fn baked_fonts_look_up_as_the_runtime_font() {
     }
 }
 
+fontdue_font_from_file!(BAKED_ROBOTO_UNKERNED, "../resources/fonts/Roboto-Regular.ttf", scale: 32, kerning: false);
+
 /// Great Vibes has a `kern` table, and Roboto has a `GPOS` table alone.
 #[test]
 fn baked_fonts_kern_as_the_runtime_font() {
@@ -231,6 +233,7 @@ fn baked_fonts_kern_as_the_runtime_font() {
         assert!(kept > 0);
     }
     assert_eq!(BAKED_VIBES_ZERO.horizontal_kern('0', '0', 20.0), None);
+    assert_eq!(BAKED_ROBOTO_UNKERNED.horizontal_kern('L', 'T', 20.0), None);
 }
 
 fn roboto() -> Font {

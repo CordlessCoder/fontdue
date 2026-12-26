@@ -18,6 +18,7 @@ use quote::{ToTokens, quote};
 ///   facets, and a larger scale costs points.
 /// - `chars:` the only characters to keep, besides `.notdef`. Their glyphs are numbered in
 ///   character order, not as the font numbers them.
+/// - `kerning: false` leaves out the font's kerning, whose tables take a few KB in a font of text.
 /// - `store: true` compresses the outlines, which are then slower to draw. Its tables have a fixed
 ///   cost of about 3 KB, so it pays off for whole fonts and not for a hundred glyphs.
 /// - `grid:` with `store: true`, how many steps the store divides a font unit into, 16 by default.
@@ -80,6 +81,9 @@ impl Arguments {
                     wanted.sort_unstable();
                     wanted.dedup();
                     chars = Some(wanted);
+                }
+                ("kerning", TokenTree::Ident(value)) => {
+                    settings.kerning = value.to_string().parse().expect("kerning: takes true or false");
                 }
                 ("store", TokenTree::Ident(value)) => {
                     store = value.to_string().parse().expect("store: takes true or false");

@@ -4,7 +4,7 @@ use crate::math::Geometry;
 use crate::outline::{GlyphRef, OutlineInfo, PathSource};
 use crate::platform::{abs, ceil_i32_unchecked, floor_i32_unchecked};
 use crate::raster::{Lines, Raster, Sink};
-use crate::table::{horizontal_kerning, kerned_pairs, load_gsub};
+use crate::table::{ClassKerning, FileKerning, load_gsub};
 use crate::unicode;
 use crate::{HashMap, HashSet};
 use alloc::string::String;
@@ -194,7 +194,7 @@ pub struct Font {
     // char_to_glyph: CharToGlyph,
     char_to_glyph: HashMap<char, NonZeroU16>,
     horizontal_line_metrics: Option<LineMetrics>,
-    horizontal_kern: Option<HashMap<u32, i16>>,
+    kerning: ClassKerning,
     vertical_line_metrics: Option<LineMetrics>,
     settings: FontSettings,
     hash: usize,
@@ -203,8 +203,8 @@ pub struct Font {
 impl Font {
     #[doc(hidden)]
     #[inline(always)]
-    pub fn internal_horizontal_kern_map(&self) -> &Option<HashMap<u32, i16>> {
-        &self.horizontal_kern
+    pub fn internal_kerning(&self) -> &ClassKerning {
+        &self.kerning
     }
 
     #[doc(hidden)]
@@ -405,11 +405,9 @@ impl Font {
         };
         let name = convert_name(&face);
 
-        let horizontal_kern = face
-            .tables()
-            .kern
-            .and_then(horizontal_kerning)
-            .map(|kerning| kerned_pairs(&kerning, face.number_of_glyphs()));
+        let kerning = FileKerning::new(&face);
+        let kerning =
+            kerning.map_or_else(Default::default, |file| ClassKerning::new(&file, face.number_of_glyphs()));
 
         // Collect all the unique codepoint to glyph mappings.
         let glyph_count = face.number_of_glyphs();
@@ -484,7 +482,7 @@ impl Font {
             char_to_glyph,
             units_per_em,
             horizontal_line_metrics,
-            horizontal_kern,
+            kerning,
             vertical_line_metrics,
             settings,
             hash,
@@ -523,7 +521,7 @@ impl FontRepr for Font {
 
     #[inline(always)]
     fn kerning(&self, left: u16, right: u16) -> Option<i16> {
-        self.horizontal_kern.as_ref()?.get(&(u32::from(left) << 16 | u32::from(right))).copied()
+        self.kerning.get(left, right)
     }
 
     #[inline(always)]

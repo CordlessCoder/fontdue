@@ -2,11 +2,10 @@
 
 use crate::font::{LineMetrics, character_subtables, convert_error, convert_name, outline_glyph};
 use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent};
-use crate::table::horizontal_kerning;
+use crate::table::FileKerning;
 use crate::{FontRepr, FontResult, FontSettings, Glyph};
 use alloc::string::String;
-use ttf_parser::kern::Subtable;
-use ttf_parser::{Face, GlyphId};
+use ttf_parser::Face;
 
 /// A font that outlines each glyph from the font file when it is asked for, instead of all of them
 /// at load as [`Font`](crate::Font) does. It holds no glyph data, and renders byte-identical to a
@@ -23,7 +22,7 @@ pub struct LazyFont<'a> {
     scale: f32,
     horizontal_line_metrics: Option<LineMetrics>,
     vertical_line_metrics: Option<LineMetrics>,
-    kerning: Option<Subtable<'a>>,
+    kerning: Option<FileKerning<'a>>,
 }
 
 impl<'a> LazyFont<'a> {
@@ -50,7 +49,7 @@ impl<'a> LazyFont<'a> {
                 face.line_gap(),
             )),
             vertical_line_metrics,
-            kerning: face.tables().kern.and_then(horizontal_kerning),
+            kerning: FileKerning::new(&face),
             face,
         })
     }
@@ -96,7 +95,7 @@ impl FontRepr for LazyFont<'_> {
     }
 
     fn kerning(&self, left: u16, right: u16) -> Option<i16> {
-        self.kerning.as_ref()?.glyphs_kerning(GlyphId(left), GlyphId(right))
+        self.kerning.as_ref()?.get(left, right)
     }
 
     /// As `Font` builds its map: the last subtable that maps `character` to a glyph wins.

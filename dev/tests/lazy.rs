@@ -107,29 +107,44 @@ fn borrowed_glyphs_render_the_same() {
 
 #[test]
 fn kerns_like_the_eager_font() {
-    let mut kerned = 0;
     for (name, data) in dev_font_files() {
         let eager = Font::from_bytes(&data[..], FontSettings::default()).unwrap();
         let lazy = LazyFont::from_bytes(&data, FontSettings::default()).unwrap();
-        let Some(pairs) = eager.internal_horizontal_kern_map() else {
-            continue;
-        };
-        for &key in pairs.keys() {
-            let (left, right) = ((key >> 16) as u16, key as u16);
-            let want = eager.horizontal_kern_indexed(left, right, 17.0);
-            assert_eq!(lazy.horizontal_kern_indexed(left, right, 17.0), want, "{name} {left} {right}");
-            kerned += 1;
-        }
-        let chars: Vec<char> = ('A'..='z').collect();
-        for &l in &chars {
-            for &r in &chars {
-                assert_eq!(
-                    lazy.horizontal_kern(l, r, 17.0),
-                    eager.horizontal_kern(l, r, 17.0),
-                    "{name} {l}{r}"
-                );
+        // A seventh of the pairs, another one for each left glyph.
+        for left in 0..eager.glyph_count() {
+            for right in (left % 7..eager.glyph_count()).step_by(7) {
+                assert_eq!(lazy.kerning(left, right), eager.kerning(left, right), "{name} {left} {right}");
             }
         }
     }
-    assert!(kerned > 0, "no font in the corpus has a kern table");
+}
+
+/// How many pairs of printable ASCII kern in each font, and what they add up to in font units, as
+/// HarfBuzz 15.0.0 shapes them. Great Vibes has a `kern` table, the others a `GPOS` table alone.
+#[test]
+fn kerns_as_harfbuzz_does() {
+    let fonts = [
+        ("Comfortaa-Regular.ttf", 636, -34821),
+        ("Exo2-Regular.otf", 1217, -28877),
+        ("FasterOne-Regular.ttf", 54, -1940),
+        ("GreatVibes-Regular.otf", 13, 127),
+        ("Inconsolata-Regular.ttf", 0, 0),
+        ("Roboto-Regular.ttf", 434, -19574),
+    ];
+    let files = dev_font_files();
+    for (name, pairs, sum) in fonts {
+        let (_, data) = files.iter().find(|(file, _)| file == name).unwrap();
+        let eager = Font::from_bytes(&data[..], FontSettings::default()).unwrap();
+        let lazy = LazyFont::from_bytes(data, FontSettings::default()).unwrap();
+        let kerned = [&eager as &dyn FontRepr, &lazy].map(|font| {
+            let glyph = |character| font.lookup_glyph_index(character);
+            let pairs = (' '..='~').flat_map(|left| (' '..='~').map(move |right| (left, right)));
+            let values: Vec<i32> = pairs
+                .filter_map(|(left, right)| font.kerning(glyph(left), glyph(right)))
+                .map(i32::from)
+                .collect();
+            (values.len(), values.iter().sum::<i32>())
+        });
+        assert_eq!(kerned, [(pairs, sum); 2], "{name}");
+    }
 }

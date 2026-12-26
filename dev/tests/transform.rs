@@ -296,65 +296,25 @@ fn transformed_rejects_bad_pens() {
     }
 }
 
-/// Roboto with a fixed kerning for one pair, as it has no `kern` table.
-struct Kerned(Font, (u16, u16), i16);
-
-impl FontRepr for Kerned {
-    fn name(&self) -> Option<&str> {
-        self.0.name()
-    }
-    fn file_hash(&self) -> usize {
-        self.0.file_hash()
-    }
-    fn horizontal_line_metrics_em(&self) -> Option<fontdue::LineMetrics> {
-        self.0.horizontal_line_metrics_em()
-    }
-    fn vertical_line_metrics_em(&self) -> Option<fontdue::LineMetrics> {
-        self.0.vertical_line_metrics_em()
-    }
-    fn units_per_em(&self) -> f32 {
-        self.0.units_per_em()
-    }
-    fn kerning(&self, left: u16, right: u16) -> Option<i16> {
-        ((left, right) == self.1).then_some(self.2)
-    }
-    fn lookup_glyph_index(&self, character: char) -> u16 {
-        self.0.lookup_glyph_index(character)
-    }
-    fn glyph_count(&self) -> u16 {
-        self.0.glyph_count()
-    }
-    fn get_glyph_at_index(&self, index: u16) -> fontdue::GlyphRef<'_> {
-        self.0.get_glyph_at_index(index)
-    }
-}
-
-/// Offsets are the unrounded advances summed, with the pair's kerning added before the right
+/// Offsets are the unrounded advances summed, with each pair's kerning added before the right
 /// glyph, and work through `dyn FontRepr`.
 #[test]
 fn pen_offsets_sum_kerned_advances() {
-    let base = roboto();
-    let (a, v) = (base.lookup_glyph_index('A'), base.lookup_glyph_index('V'));
-    let font = Kerned(base, (a, v), -74);
-    let font: &dyn FontRepr = &font;
+    let font: &dyn FontRepr = &roboto();
     let px = 17.0;
     let advance = |c| font.metrics(c, px).advance_width;
-    let kern = -74.0 * font.scale_factor(px);
     let mut offsets = fontdue::PenOffsets::new(font, "TAVx", px);
-    let want = [
-        (font.lookup_glyph_index('T'), 0.0),
-        (a, advance('T')),
-        (v, advance('T') + advance('A') + kern),
-        (font.lookup_glyph_index('x'), advance('T') + advance('A') + kern + advance('V')),
-    ];
-    for (index, offset) in want {
-        let (i, o) = offsets.next().unwrap();
-        assert_eq!(i, index);
-        assert!((o - offset).abs() < 1e-4, "{o} against {offset}");
+    let mut pen = 0.0;
+    // The kerning before each glyph, in font units.
+    for (character, kerning) in [('T', 0.0), ('A', -79.0), ('V', -87.0), ('x', 0.0)] {
+        pen += kerning * font.scale_factor(px);
+        let (index, offset) = offsets.next().unwrap();
+        assert_eq!(index, font.lookup_glyph_index(character));
+        assert!((offset - pen).abs() < 1e-4, "{offset} against {pen}");
+        pen += advance(character);
     }
     assert!(offsets.next().is_none());
-    let total = advance('T') + advance('A') + kern + advance('V') + advance('x');
-    assert!((offsets.advance() - total).abs() < 1e-4);
+    assert!((offsets.advance() - pen).abs() < 1e-4);
     assert!(advance('T').fract() != 0.0, "the check needs an advance that is not a whole pixel");
 }
 

@@ -96,7 +96,7 @@ pub trait FontRepr {
         self.kerning(left, right).map(|units| f32::from(units) * self.scale_factor(px))
     }
 
-    /// The kerning between two glyphs by index, in font units, if the font has any for the pair.
+    /// The kerning between two glyphs by index, in font units, or `None` where it is zero.
     fn kerning(&self, left: u16, right: u16) -> Option<i16>;
 
     /// Retrieves the layout metrics for the given character. If the character isn't present in the

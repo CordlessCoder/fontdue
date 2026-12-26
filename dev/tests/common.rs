@@ -183,7 +183,7 @@ fontdue_font_from_file!(BAKED_VIBES_ZERO, "../resources/fonts/GreatVibes-Regular
 fontdue_font_from_file!(BAKED_VIBES_SOME, "../resources/fonts/GreatVibes-Regular.otf", scale: 32, chars: "PoTi.");
 
 #[test]
-fn baked_fonts_kern_and_look_up_as_the_runtime_font() {
+fn baked_fonts_look_up_as_the_runtime_font() {
     let runtime = Font::from_bytes(
         &include_bytes!("../resources/fonts/GreatVibes-Regular.otf")[..],
         FontSettings::default(),
@@ -192,22 +192,44 @@ fn baked_fonts_kern_and_look_up_as_the_runtime_font() {
     for character in '\0'..='\u{ffff}' {
         assert_eq!(BAKED_VIBES.lookup_glyph_index(character), runtime.lookup_glyph_index(character));
     }
-    let mut kerned = 0;
-    for left in 0..runtime.glyph_count() {
-        for right in 0..runtime.glyph_count() {
-            let kerning = runtime.horizontal_kern_indexed(left, right, 20.0);
-            assert_eq!(BAKED_VIBES.horizontal_kern_indexed(left, right, 20.0), kerning, "{left} {right}");
-            kerned += kerning.is_some() as usize;
+}
+
+/// Great Vibes has a `kern` table, and Roboto has a `GPOS` table alone.
+#[test]
+fn baked_fonts_kern_as_the_runtime_font() {
+    let baked: [(&[u8], &dyn FontRepr, &dyn FontRepr, &str); 2] = [
+        (
+            include_bytes!("../resources/fonts/GreatVibes-Regular.otf"),
+            &BAKED_VIBES,
+            &BAKED_VIBES_SOME,
+            "PoTi.",
+        ),
+        (
+            include_bytes!("../resources/fonts/Roboto-Regular.ttf"),
+            &BAKED_ROBOTO,
+            &BAKED_ROBOTO_ASCII,
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+        ),
+    ];
+    for (data, whole, some, characters) in baked {
+        let runtime = Font::from_bytes(data, FontSettings::default()).unwrap();
+        let mut kerned = 0;
+        for left in 0..runtime.glyph_count() {
+            for right in 0..runtime.glyph_count() {
+                let kerning = runtime.kerning(left, right);
+                assert_eq!(whole.kerning(left, right), kerning, "{left} {right}");
+                kerned += kerning.is_some() as usize;
+            }
         }
+        assert!(kerned > 0);
+        let mut kept = 0;
+        for (left, right) in characters.chars().flat_map(|l| characters.chars().map(move |r| (l, r))) {
+            let kerning = runtime.horizontal_kern(left, right, 20.0);
+            assert_eq!(some.horizontal_kern(left, right, 20.0), kerning, "{left}{right}");
+            kept += kerning.is_some() as usize;
+        }
+        assert!(kept > 0);
     }
-    assert!(kerned > 0);
-    let mut kept = 0;
-    for (left, right) in "PoTi.".chars().flat_map(|l| "PoTi.".chars().map(move |r| (l, r))) {
-        let kerning = runtime.horizontal_kern(left, right, 20.0);
-        assert_eq!(BAKED_VIBES_SOME.horizontal_kern(left, right, 20.0), kerning, "{left}{right}");
-        kept += kerning.is_some() as usize;
-    }
-    assert!(kept > 0);
     assert_eq!(BAKED_VIBES_ZERO.horizontal_kern('0', '0', 20.0), None);
 }
 

@@ -4,6 +4,7 @@
 use crate::font::rasterize_with;
 use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathEvents, PathSource};
 use crate::raster::{Bitmap, Raster};
+use crate::table::ClassKerning;
 use crate::{Columns, FontRepr, LineMetrics, Metrics, OutlineBounds, Transform, TransformedMetrics};
 
 /// Consecutive characters whose glyphs are consecutive too.
@@ -35,12 +36,8 @@ pub struct BakedFont<S: 'static = GridPoints> {
     /// In character order, without overlaps.
     #[doc(hidden)]
     pub characters: &'static [CharRun],
-    /// Glyph pairs, the left one in the high half, in order.
     #[doc(hidden)]
-    pub kerned_pairs: &'static [u32],
-    /// The kerning of each of `kerned_pairs`, in font units.
-    #[doc(hidden)]
-    pub kerning: &'static [i16],
+    pub kerning: ClassKerning<&'static [u16], &'static [i16]>,
     /// In font units, one a glyph, or none in a font without vertical advances.
     #[doc(hidden)]
     pub advance_heights: &'static [u16],
@@ -264,13 +261,7 @@ impl<S: Outlines> FontRepr for BakedFont<S> {
 
     #[inline(always)]
     fn kerning(&self, left: u16, right: u16) -> Option<i16> {
-        // Most fonts baked have none, and a line of text asks once a glyph.
-        if self.kerned_pairs.is_empty() {
-            return None;
-        }
-        let pair = u32::from(left) << 16 | u32::from(right);
-        let at = self.kerned_pairs.binary_search(&pair).ok()?;
-        Some(self.kerning[at])
+        self.kerning.get(left, right)
     }
 
     #[inline(always)]

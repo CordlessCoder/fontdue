@@ -42,6 +42,7 @@ pub use crate::path::{
     Flatten, MAX_CURVE_SEGMENTS, PathCommand, Transform, TransformedMetrics, flatten, rasterize_path,
     rasterize_path_clipped,
 };
+pub use crate::table::ClassKerning;
 pub use crate::text::{PenOffsets, PlacedGlyph, TextMetrics};
 pub use crate::transform::{
     rasterize_source_transformed, rasterize_transformed, transformed_raster_capacity,

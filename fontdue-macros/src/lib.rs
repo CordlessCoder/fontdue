@@ -191,24 +191,20 @@ fn bake(input: TokenStream, caller: PathBuf) -> TokenStream {
                  len,
              }| quote! { ::fontdue::CharRun { first: #first, glyph: #glyph, len: #len } },
         );
-    let mut kerning: Vec<(u32, i16)> = font
-        .internal_horizontal_kern_map()
-        .iter()
-        .flatten()
-        .filter_map(|(pair, &value)| {
-            let left = renumbered.get(&((pair >> 16) as u16))?;
-            let right = renumbered.get(&(*pair as u16))?;
-            Some((u32::from(*left) << 16 | u32::from(*right), value))
-        })
-        .collect();
-    kerning.sort_unstable();
+    let kerning = if subset {
+        &font.internal_kerning().subset(&kept)
+    } else {
+        font.internal_kerning()
+    };
+    let kerning_columns = kerning.columns;
     let vertical = glyphs.iter().any(|glyph| glyph.advance_height() != 0.0);
     let heights = glyphs.iter().filter(|_| vertical).map(|glyph| glyph.advance_height() as u16);
 
     let tables = [
         table("CHARACTERS", quote! { ::fontdue::CharRun }, runs),
-        table("KERNED_PAIRS", quote! { u32 }, kerning.iter().map(|(pair, _)| pair)),
-        table("KERNING", quote! { i16 }, kerning.iter().map(|(_, value)| value)),
+        table("KERNING_LEFT", quote! { u16 }, &kerning.left),
+        table("KERNING_RIGHT", quote! { u16 }, &kerning.right),
+        table("KERNING", quote! { i16 }, &kerning.values),
         table("ADVANCE_HEIGHTS", quote! { u16 }, heights),
     ];
     let (kind, outline_tables, outlines, infos) = match store {
@@ -246,8 +242,12 @@ fn bake(input: TokenStream, caller: PathBuf) -> TokenStream {
                 horizontal_line_metrics: #horizontal_line_metrics,
                 vertical_line_metrics: #vertical_line_metrics,
                 characters: &CHARACTERS,
-                kerned_pairs: &KERNED_PAIRS,
-                kerning: &KERNING,
+                kerning: ::fontdue::ClassKerning {
+                    left: &KERNING_LEFT,
+                    right: &KERNING_RIGHT,
+                    columns: #kerning_columns,
+                    values: &KERNING,
+                },
                 advance_heights: &ADVANCE_HEIGHTS,
                 glyph_count: #glyph_count,
                 diagonal: #diagonal,

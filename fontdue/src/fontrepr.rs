@@ -3,6 +3,7 @@ use crate::{
     layout::GlyphRasterConfig,
     outline::{GlyphRef, OutlineInfo},
     raster::{BitmapIter, Raster},
+    text::{PenOffsets, TextMetrics},
 };
 
 pub trait FontRepr {
@@ -132,6 +133,20 @@ pub trait FontRepr {
     #[inline]
     fn metrics_scaled(&self, index: u16, scale: f32) -> Metrics {
         crate::font::metrics_raw(scale, &self.glyph_info(index)).0
+    }
+
+    /// The pixels one line of `text` covers and how far its pen moves, with kerning, each glyph
+    /// drawn from its pen rounded to a whole pixel as [`TextMetrics`] says.
+    fn measure(&self, text: &str, px: f32) -> TextMetrics {
+        crate::text::measure(self, text, px)
+    }
+
+    /// How far the pen moves over one line of `text`, with kerning: `measure`'s advance, without
+    /// the work its pixels take.
+    fn advance(&self, text: &str, px: f32) -> f32 {
+        let mut pens = PenOffsets::new(self, text, px);
+        pens.by_ref().for_each(drop);
+        pens.advance()
     }
 
     /// Retrieves the layout rasterized bitmap for the given raster config. If the raster config's

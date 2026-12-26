@@ -15,7 +15,7 @@ use alloc::vec::*;
 use core::hash::{Hash, Hasher};
 use core::num::NonZeroU16;
 use core::ops::Deref;
-use ttf_parser::{Face, FaceParsingError, GlyphId, Tag};
+use ttf_parser::{Face, FaceParsingError, GlyphId, Tag, cmap};
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -272,6 +272,20 @@ pub(crate) fn convert_error(error: FaceParsingError) -> &'static str {
     }
 }
 
+/// The `cmap` subtables that map Unicode characters, a later one taking precedence. The codes of any
+/// other are in an encoding of its own: a Macintosh one's 0xB0 is an infinity sign, where U+00B0 is
+/// the degree sign. A font without a Unicode subtable, as some symbol fonts are, has only those to
+/// look a character up in, so they are all taken.
+pub(crate) fn character_subtables(
+    cmap: cmap::Table<'_>,
+) -> impl DoubleEndedIterator<Item = cmap::Subtable<'_>> {
+    let subtables = cmap.subtables;
+    let any_unicode = subtables.into_iter().any(|subtable| subtable.is_unicode());
+    (0..subtables.len())
+        .filter_map(move |index| subtables.get(index))
+        .filter(move |subtable| !any_unicode || subtable.is_unicode())
+}
+
 pub(crate) fn convert_name(face: &Face) -> Option<String> {
     for name in face.names() {
         if name.name_id == 4 && name.is_unicode() {
@@ -505,12 +519,12 @@ impl Font {
         let mut indices_to_load = HashSet::with_capacity(glyph_count as usize);
         let mut char_to_glyph = HashMap::with_capacity(glyph_count as usize);
         indices_to_load.insert(0u16);
-        if let Some(subtable) = face.tables().cmap {
-            for subtable in subtable.subtables {
+        if let Some(cmap) = face.tables().cmap {
+            for subtable in character_subtables(cmap) {
                 subtable.codepoints(|codepoint| {
                     if let Some(mapping) = subtable.glyph_index(codepoint) {
                         if let Some(mapping) = NonZeroU16::new(mapping.0) {
-                            // Invalid indicies are ignored.
+                            // Invalid codepoints are not mapped in the lookup table.
                             if let Some(c) = char::from_u32(codepoint) {
                                 indices_to_load.insert(mapping.get());
                                 char_to_glyph.insert(c, mapping);
@@ -529,7 +543,7 @@ impl Font {
         let units_per_em = face.units_per_em() as f32;
 
         // Parse and store all unique codepoints.
-        let mut glyphs: Vec<Glyph> = vec::from_elem(Glyph::default(), glyph_count as usize);
+        let mut glyphs: Vec<Glyph> = vec![Glyph::default(); glyph_count as usize];
 
         let generate_glyph = |index: u16| -> Result<Glyph, &'static str> {
             if index >= glyph_count {
@@ -643,6 +657,7 @@ impl FontRepr for Font {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LazyFont;
 
     /// The checked-once path against the guarded one, over values that pass both.
     #[test]
@@ -683,6 +698,24 @@ mod tests {
             );
             // As floats: the two differ only in the sign of a zero offset.
             assert!(ox == gx && oy == gy, "{info:?} offset {offset}: {ox} {oy} against {gx} {gy}");
+        }
+    }
+
+    /// FasterOne carries a Macintosh Roman subtable beside its Unicode ones, whose codes from 0x80
+    /// up mean other characters than Unicode's.
+    #[test]
+    fn characters_are_looked_up_in_unicode_subtables() {
+        let data: &[u8] = include_bytes!("../../dev/resources/fonts/FasterOne-Regular.ttf");
+        let face = Face::parse(data, 0).unwrap();
+        let legacy = face.tables().cmap.unwrap().subtables.into_iter().any(|s| !s.is_unicode());
+        assert!(legacy, "the font no longer covers this");
+
+        let eager = Font::from_bytes(data, FontSettings::default()).unwrap();
+        let lazy = LazyFont::from_bytes(data, FontSettings::default()).unwrap();
+        for character in '\0'..='\u{ffff}' {
+            let expected = face.glyph_index(character).map_or(0, |glyph| glyph.0);
+            assert_eq!(eager.lookup_glyph_index(character), expected, "{character:?}");
+            assert_eq!(lazy.lookup_glyph_index(character), expected, "{character:?}");
         }
     }
 }

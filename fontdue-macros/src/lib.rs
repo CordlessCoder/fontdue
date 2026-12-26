@@ -1,5 +1,5 @@
 // TODO: Support settign font settings
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use fontdue::{FontRepr, LineMetrics, OutlineBounds, font::Glyph};
@@ -112,17 +112,18 @@ fn fontdue_font_from_file_impl(
     if !matches!(tokens.next(), Some(TokenTree::Punct(punct)) if punct.as_char() == ',') {
         panic!("Expected name of new font type to be followed by a comma ");
     };
-    let Some(TokenTree::Literal(l)) = tokens.next() else {
-        panic!("Expected string literal of the font file's path as the first argument.");
+    let Some(TokenTree::Literal(font_path)) = tokens.next() else {
+        panic!("Expected string literal of the font file's path as the second argument.");
     };
-    let l = l.to_string();
+    let l = font_path.to_string();
     let Some(path) = l.strip_prefix('"').and_then(|l| l.strip_suffix('"')) else {
-        panic!("Expected first argument to be the font file path as a string literal.")
+        panic!("Expected second argument to be the font file path as a string literal.")
     };
     source.pop();
     source.extend(Path::new(path).components());
     let path = source;
-    let ttf_data = std::fs::read(path).unwrap();
+    let ttf_data = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("cannot read the font at {}: {error}", path.display()));
     let mut settings = fontdue::FontSettings::default();
     let mut subset_chars = None;
     let mut store = false;
@@ -220,13 +221,17 @@ fn fontdue_font_from_file_impl(
     let horizontal_kern = match font.internal_horizontal_kern_map() {
         None => none(),
         Some(map) => {
-            let arms = map.iter().filter_map(|(key, value)| {
-                let left = (*key >> 16) as u16;
-                let right = *key as u16;
-                let left = glyph_remap.get(&left)?;
-                let right = glyph_remap.get(&right)?;
-                let key = (u32::from(*left) << 16) | u32::from(*right);
-                Some(quote! { #key => ::core::option::Option::Some(#value) })
+            // In order, as the map's own differs from build to build.
+            let pairs: BTreeMap<u32, i16> = map
+                .iter()
+                .filter_map(|(key, value)| {
+                    let left = glyph_remap.get(&((*key >> 16) as u16))?;
+                    let right = glyph_remap.get(&(*key as u16))?;
+                    Some(((u32::from(*left) << 16) | u32::from(*right), *value))
+                })
+                .collect();
+            let arms = pairs.iter().map(|(key, value)| {
+                quote! { #key => ::core::option::Option::Some(#value) }
             });
             quote! {
                 let scale = self.scale_factor(px);
@@ -239,16 +244,16 @@ fn fontdue_font_from_file_impl(
             }
         }
     };
-    let glyph_lookup_arms = match &subset_chars {
-        None => Box::new(font.chars().iter().filter_map(|(k, v)| {
-            let v = *glyph_remap.get(&v.get())?;
-            Some(quote! { #k => #v })
-        })) as Box<dyn Iterator<Item = _>>,
-        Some(chars) => Box::new(chars.iter().filter_map(|k| {
-            let v = *glyph_remap.get(&font.chars().get(k)?.get())?;
-            Some(quote! { #k => #v })
-        })),
+    // In order too.
+    let mut characters: Vec<char> = match subset_chars {
+        None => font.chars().keys().copied().collect(),
+        Some(chars) => chars,
     };
+    characters.sort_unstable();
+    let glyph_lookup_arms = characters.iter().filter_map(|character| {
+        let index = *glyph_remap.get(&font.chars().get(character)?.get())?;
+        Some(quote! { #character => #index })
+    });
     let glyph_count = glyph_indices.len() as u16;
     assert!(store || grid.is_none(), "grid: only applies with store: true");
     let (glyph_items, glyph_methods, infos) = if store {
@@ -272,6 +277,10 @@ fn fontdue_font_from_file_impl(
     };
     let capacity = raster_capacity_tokens(&infos, units_per_em);
     quote! {
+        // Has cargo build the font again when its file changes. Nothing reads the bytes, so they
+        // are not linked.
+        const _: &[u8] = ::core::include_bytes!(#font_path);
+
         #glyph_items
 
         #[derive(Clone, Copy)]
@@ -333,8 +342,6 @@ fn fontdue_font_from_file_impl(
     }
 }
 
-/// The store-backed half of a baked font: the store's tables as statics, and the `FontRepr`
-/// methods that draw from them.
 /// `raster_capacity` for glyphs with these outlines, from the largest diagonal among them.
 fn raster_capacity_tokens(infos: &[fontdue::OutlineInfo], units_per_em: f32) -> proc_macro2::TokenStream {
     let diagonal = infos
@@ -377,6 +384,8 @@ fn raster_capacity_tokens(infos: &[fontdue::OutlineInfo], units_per_em: f32) -> 
     }
 }
 
+/// The store-backed half of a baked font: the store's tables as statics, and the `FontRepr`
+/// methods that draw from them.
 fn store_items(
     font: &fontdue::Font,
     glyph_indices: &[u16],
@@ -471,4 +480,21 @@ fn store_items(
     };
     let infos = (0..glyph_indices.len() as u16).map(|glyph| store.info(glyph)).collect();
     (items, methods, infos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The maps the macro reads iterate in an order of their own each time, which must not reach
+    /// what it emits: two builds of one source are to be the same.
+    #[test]
+    fn expansion_is_the_same_every_time() {
+        let expand = || {
+            let input = r#"Font, "../../dev/resources/fonts/Roboto-Regular.ttf", scale: 32"#;
+            let source = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
+            fontdue_font_from_file_impl(input.parse().unwrap(), source).to_string()
+        };
+        assert_eq!(expand(), expand());
+    }
 }

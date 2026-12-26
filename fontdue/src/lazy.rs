@@ -109,10 +109,8 @@ impl FontRepr for LazyFont<'_> {
         self.units_per_em
     }
 
-    fn horizontal_kern_indexed(&self, left: u16, right: u16, px: f32) -> Option<f32> {
-        let scale = self.scale_factor(px);
-        let value = self.kern.as_ref()?.glyphs_kerning(GlyphId(left), GlyphId(right))?;
-        Some(value as f32 * scale)
+    fn kerning(&self, left: u16, right: u16) -> Option<i16> {
+        self.kern.as_ref()?.glyphs_kerning(GlyphId(left), GlyphId(right))
     }
 
     /// As `Font` builds its map: the last subtable that maps `character` to a glyph wins.

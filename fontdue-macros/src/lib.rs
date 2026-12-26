@@ -1,37 +1,302 @@
-// TODO: Support settign font settings
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
 
-use fontdue::{FontRepr, LineMetrics, OutlineBounds, font::Glyph};
-use proc_macro2::TokenTree;
+use fontdue::{CharRun, Font, FontRepr, FontSettings, GridGlyph, LineMetrics, OutlineInfo, font::Glyph};
+use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 
-/// fontdue_font_from_file!(StaticFontName, "path/to/font.ttf") => {
-///     pub struct StaticFontName;
-/// }
+/// Bakes a font into statics: `pub static NAME: fontdue::BakedFont`, ready to draw without parsing.
+///
+/// ```ignore
+/// fontdue_font_from_file!(BODY_FONT, "path/to/font.ttf", scale: 24, chars: "0123456789:");
+/// ```
+///
+/// The path is relative to the file the macro is called in. The options, in any order:
+///
+/// - `scale:` the size in px per em the curves are flattened for, 40 by default. Larger text shows
+///   facets, and a larger scale costs points.
+/// - `chars:` the only characters to keep, besides `.notdef`. Their glyphs are numbered in
+///   character order, not as the font numbers them.
+/// - `store: true` compresses the outlines, which are then slower to draw. Its tables have a fixed
+///   cost of about 3 KB, so it pays off for whole fonts and not for a hundred glyphs.
+/// - `grid:` with `store: true`, how many steps the store divides a font unit into, 16 by default.
+///
+/// Without `store:`, points are 16-bit on the coarsest grid of a power of two that holds them all
+/// exactly. When a font's points need a finer grid than 16 bits can span, they are rounded to the
+/// finest one that fits: 1/16 of a font unit or finer for glyphs up to 2,000 units each way.
 #[proc_macro]
 pub fn fontdue_font_from_file(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    let span = proc_macro::Span::call_site();
-    let path = span.local_file().unwrap();
-    fontdue_font_from_file_impl(input.into(), path).into()
+    let caller = proc_macro::Span::call_site().local_file().unwrap();
+    bake(input.into(), caller).into()
 }
 
-fn line_metrics_to_tokens(lm: &LineMetrics) -> proc_macro2::TokenStream {
-    let LineMetrics {
-        ascent,
-        descent,
-        line_gap,
-        new_line_size,
-    } = lm;
-    quote! {
-        ::fontdue::LineMetrics {
-            ascent: #ascent,
-            descent: #descent,
-            line_gap: #line_gap,
-            new_line_size: #new_line_size
+struct Arguments {
+    name: proc_macro2::Ident,
+    path: PathBuf,
+    settings: FontSettings,
+    /// In order, without repeats.
+    chars: Option<Vec<char>>,
+    /// The compressed store's steps in a font unit, if it is wanted.
+    store: Option<u32>,
+}
+
+impl Arguments {
+    fn parse(input: TokenStream, mut caller: PathBuf) -> Self {
+        let mut tokens = input.into_iter().peekable();
+        let Some(TokenTree::Ident(name)) = tokens.next() else {
+            panic!("the first argument is the name of the static to declare");
+        };
+        let punctuation = |tokens: &mut dyn Iterator<Item = TokenTree>, expected: char| {
+            assert!(
+                matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == expected),
+                "expected `{expected}`"
+            );
+        };
+        punctuation(&mut tokens, ',');
+        let Some(TokenTree::Literal(path)) = tokens.next() else {
+            panic!("the second argument is the font file's path, a string literal");
+        };
+        caller.pop();
+        let path = caller.join(string(&path));
+
+        let mut settings = FontSettings::default();
+        let (mut chars, mut store, mut grid) = (None, false, None);
+        while tokens.peek().is_some() {
+            punctuation(&mut tokens, ',');
+            let option = match tokens.next() {
+                None => break,
+                Some(TokenTree::Ident(option)) => option.to_string(),
+                Some(other) => panic!("expected an option, not `{other}`"),
+            };
+            punctuation(&mut tokens, ':');
+            let value = tokens.next().unwrap_or_else(|| panic!("`{option}:` has no value"));
+            match (option.as_str(), value) {
+                ("scale", TokenTree::Literal(value)) => {
+                    settings.scale = value.to_string().parse().expect("scale: takes a number");
+                }
+                ("chars", TokenTree::Literal(value)) => {
+                    let mut wanted: Vec<char> = string(&value).chars().collect();
+                    wanted.sort_unstable();
+                    wanted.dedup();
+                    chars = Some(wanted);
+                }
+                ("store", TokenTree::Ident(value)) => {
+                    store = value.to_string().parse().expect("store: takes true or false");
+                }
+                ("grid", TokenTree::Literal(value)) => {
+                    let steps: u32 = value.to_string().parse().expect("grid: takes an integer, such as 16");
+                    assert!(
+                        steps.is_power_of_two() && steps <= 1 << 16,
+                        "grid: takes a power of two up to 65536"
+                    );
+                    grid = Some(steps);
+                }
+                (option, value) => panic!("`{option}: {value}` is not an option this macro has"),
+            }
+        }
+        assert!(store || grid.is_none(), "grid: only applies with store: true");
+        Arguments {
+            name,
+            path,
+            settings,
+            chars,
+            store: store.then(|| grid.unwrap_or(16)),
         }
     }
 }
+
+/// The value of a string literal, escapes and raw strings included.
+fn string(literal: &Literal) -> String {
+    match litrs::StringLit::try_from(literal) {
+        Ok(literal) => literal.value().to_string(),
+        Err(error) => panic!("expected a string literal: {error}"),
+    }
+}
+
+fn option(value: Option<impl ToTokens>) -> TokenStream {
+    match value {
+        Some(value) => quote! { ::core::option::Option::Some(#value) },
+        None => quote! { ::core::option::Option::None },
+    }
+}
+
+fn line_metrics(metrics: Option<LineMetrics>) -> TokenStream {
+    option(metrics.map(|metrics| {
+        let LineMetrics {
+            ascent,
+            descent,
+            line_gap,
+            new_line_size,
+        } = metrics;
+        quote! {
+            ::fontdue::LineMetrics {
+                ascent: #ascent,
+                descent: #descent,
+                line_gap: #line_gap,
+                new_line_size: #new_line_size
+            }
+        }
+    }))
+}
+
+/// Declares `static NAME: [T; N]` for the values, named because a linker script may place
+/// anonymous and mergeable constants in RAM, as esp-hal's does.
+fn table(name: &str, item: TokenStream, values: impl IntoIterator<Item = impl ToTokens>) -> TokenStream {
+    let name = quote::format_ident!("{name}");
+    let values: Vec<_> = values.into_iter().collect();
+    let count = values.len();
+    quote! { static #name: [#item; #count] = [#(#values),*]; }
+}
+
+fn bake(input: TokenStream, caller: PathBuf) -> TokenStream {
+    let Arguments {
+        name,
+        path,
+        settings,
+        chars,
+        store,
+    } = Arguments::parse(input, caller);
+    let unreadable = |error| panic!("cannot read the font at {}: {error}", path.display());
+    let data = std::fs::read(&path).unwrap_or_else(unreadable);
+    let font = Font::from_bytes(data, settings)
+        .unwrap_or_else(|error| panic!("cannot use the font at {}: {error}", path.display()));
+
+    // Which of the font's glyphs are kept, in their new order, and which characters.
+    let subset = chars.is_some();
+    let mut characters = chars.unwrap_or_else(|| font.chars().keys().copied().collect());
+    characters.retain(|character| font.chars().contains_key(character));
+    characters.sort_unstable();
+    let mut kept: Vec<u16> = Vec::new();
+    if subset {
+        kept.push(0);
+        for character in &characters {
+            let index = font.chars()[character].get();
+            if !kept.contains(&index) {
+                kept.push(index);
+            }
+        }
+    } else {
+        kept.extend(0..font.glyph_count());
+    }
+    let renumbered: HashMap<u16, u16> = kept.iter().zip(0..).map(|(&old, new)| (old, new)).collect();
+    let glyphs: Vec<&Glyph> =
+        kept.iter().map(|&index| &font.internal_glyph_slice()[index as usize]).collect();
+
+    let runs =
+        runs(characters.iter().map(|c| (*c as u32, renumbered[&font.chars()[c].get()]))).into_iter().map(
+            |CharRun {
+                 first,
+                 glyph,
+                 len,
+             }| quote! { ::fontdue::CharRun { first: #first, glyph: #glyph, len: #len } },
+        );
+    let mut kerning: Vec<(u32, i16)> = font
+        .internal_horizontal_kern_map()
+        .iter()
+        .flatten()
+        .filter_map(|(pair, &value)| {
+            let left = renumbered.get(&((pair >> 16) as u16))?;
+            let right = renumbered.get(&(*pair as u16))?;
+            Some((u32::from(*left) << 16 | u32::from(*right), value))
+        })
+        .collect();
+    kerning.sort_unstable();
+    let vertical = glyphs.iter().any(|glyph| glyph.advance_height() != 0.0);
+    let heights = glyphs.iter().filter(|_| vertical).map(|glyph| glyph.advance_height() as u16);
+
+    let tables = [
+        table("CHARACTERS", quote! { ::fontdue::CharRun }, runs),
+        table("KERNED_PAIRS", quote! { u32 }, kerning.iter().map(|(pair, _)| pair)),
+        table("KERNING", quote! { i16 }, kerning.iter().map(|(_, value)| value)),
+        table("ADVANCE_HEIGHTS", quote! { u16 }, heights),
+    ];
+    let (kind, outline_tables, outlines, infos) = match store {
+        Some(grid) => stored(&glyphs, grid),
+        None => gridded(&glyphs),
+    };
+
+    // Two subsets number their glyphs apart, so what keys a cache on the hash must tell them apart.
+    let mut hash = DefaultHasher::new();
+    (font.file_hash(), settings.scale.to_bits(), store, &kept).hash(&mut hash);
+    let file_hash = hash.finish() as u32;
+    let font_name = option(font.name());
+    let units_per_em = font.units_per_em();
+    let horizontal_line_metrics = line_metrics(font.horizontal_line_metrics_em());
+    let vertical_line_metrics = line_metrics(font.vertical_line_metrics_em());
+    let glyph_count = glyphs.len() as u16;
+    let diagonal = longest_diagonal(&infos);
+    // The caller's file is known relative to where the compiler runs, and `include_bytes!` takes a path
+    // relative to the caller's file.
+    let path = path.canonicalize().unwrap();
+    let path = path.to_str().expect("the font's path is not UTF-8");
+    quote! {
+        // Has cargo build the font again when its file changes. Nothing reads the bytes, so they
+        // are not linked.
+        const _: &[u8] = ::core::include_bytes!(#path);
+
+        #[allow(non_upper_case_globals)]
+        pub static #name: ::fontdue::BakedFont<#kind> = {
+            #(#tables)*
+            #outline_tables
+            ::fontdue::BakedFont {
+                name: #font_name,
+                file_hash: #file_hash as usize,
+                units_per_em: #units_per_em,
+                horizontal_line_metrics: #horizontal_line_metrics,
+                vertical_line_metrics: #vertical_line_metrics,
+                characters: &CHARACTERS,
+                kerned_pairs: &KERNED_PAIRS,
+                kerning: &KERNING,
+                advance_heights: &ADVANCE_HEIGHTS,
+                glyph_count: #glyph_count,
+                diagonal: #diagonal,
+                outlines: #outlines,
+            }
+        };
+    }
+}
+
+/// Characters in order with their glyphs, as runs where both count up together.
+fn runs(characters: impl Iterator<Item = (u32, u16)>) -> Vec<CharRun> {
+    let mut runs: Vec<CharRun> = Vec::new();
+    for (character, glyph) in characters {
+        match runs.last_mut() {
+            Some(run)
+                if run.first + u32::from(run.len) == character
+                    && run.glyph.checked_add(run.len) == Some(glyph)
+                    && run.len < u16::MAX =>
+            {
+                run.len += 1
+            }
+            _ => runs.push(CharRun {
+                first: character,
+                glyph,
+                len: 1,
+            }),
+        }
+    }
+    runs
+}
+
+/// The longest diagonal of any glyph's bounds in font units, rounded up, so that the device's
+/// product is never below the exact one.
+fn longest_diagonal(infos: &[OutlineInfo]) -> f32 {
+    let longest = infos
+        .iter()
+        .map(|info| f64::from(info.bounds.width).hypot(f64::from(info.bounds.height)) * f64::from(info.unit))
+        .fold(0.0, f64::max);
+    let rounded = longest as f32;
+    if f64::from(rounded) < longest {
+        rounded.next_up()
+    } else {
+        rounded
+    }
+}
+
+/// The type, statics, value and infos of the glyphs' outlines.
+type Outlines = (TokenStream, TokenStream, TokenStream, Vec<OutlineInfo>);
+
 /// Where `items` already appear in `pool`, or where they now do after being appended.
 fn share<T: PartialEq + Copy>(pool: &mut Vec<T>, items: &[T]) -> usize {
     if items.is_empty() {
@@ -44,361 +309,158 @@ fn share<T: PartialEq + Copy>(pool: &mut Vec<T>, items: &[T]) -> usize {
     pool.len() - items.len()
 }
 
-/// The glyphs as `PathGlyph`s over one static of points and one of contour ends, each glyph a
-/// range of both, shared with any glyph whose values are the same. All three are named statics:
-/// a linker script may place anonymous and mergeable constants in RAM, and esp-hal's does.
-fn glyphs_to_tokens(glyphs: &[&Glyph]) -> proc_macro2::TokenStream {
-    let (mut points, mut contours) = (Vec::new(), Vec::new());
-    let glyphs = glyphs.iter().map(|glyph| {
-        let bits: Vec<[u32; 2]> = glyph.points().iter().map(|p| p.map(f32::to_bits)).collect();
-        let point_start = share(&mut points, &bits);
-        let contour_start = share(&mut contours, glyph.contours());
-        let (point_len, contour_len) = (bits.len(), glyph.contours().len());
-        let (advance_width, advance_height) = (glyph.advance_width(), glyph.advance_height());
-        let OutlineBounds {
-            xmin,
-            ymin,
-            width,
-            height,
-        } = glyph.bounds();
-        // SAFETY (of the emitted code): the points and bounds are a `Glyph`'s that the font
-        // outlined, and each range holds exactly that glyph's values.
-        quote! {
-            unsafe {
-                ::fontdue::PathGlyph::new(
-                    range(&POINTS, #point_start, #point_len),
-                    range(&CONTOURS, #contour_start, #contour_len),
-                    ::fontdue::OutlineBounds {
-                        xmin: #xmin,
-                        ymin: #ymin,
-                        width: #width,
-                        height: #height,
-                    },
-                    #advance_width,
-                    #advance_height,
-                )
-            }
-        }
-    });
-    let glyphs = glyphs.collect::<Vec<_>>();
-    let glyph_count = glyphs.len();
-    let point_count = points.len();
-    let contour_count = contours.len();
-    let points = points.iter().map(|p| p.map(f32::from_bits)).map(|[x, y]| quote! { [#x, #y] });
-    quote! {
-        static POINTS: [[f32; 2]; #point_count] = [#(#points),*];
-        static CONTOURS: [u32; #contour_count] = [#(#contours),*];
-        const fn range<T>(all: &'static [T], start: usize, len: usize) -> &'static [T] {
-            all.split_at(start).1.split_at(len).0
-        }
-        static GLYPHS: [::fontdue::PathGlyph<'static>; #glyph_count] = [#(#glyphs),*];
-    }
+/// A glyph's outline in whole steps of a grid.
+struct OnGrid {
+    xmin: i64,
+    ymin: i64,
+    width: i64,
+    height: i64,
+    points: Vec<[i64; 2]>,
+    /// Whether nothing was rounded.
+    exact: bool,
 }
 
-fn some(val: impl ToTokens) -> proc_macro2::TokenStream {
-    quote! {
-        ::core::option::Option::Some(#val)
-    }
-}
-
-fn fontdue_font_from_file_impl(
-    input: proc_macro2::TokenStream,
-    mut source: PathBuf,
-) -> proc_macro2::TokenStream {
-    let mut tokens = input.into_iter();
-    let Some(TokenTree::Ident(type_name)) = tokens.next() else {
-        panic!("Expected name of new font type as the first argument.");
+/// `glyph` on a grid of `steps` to a font unit. Edges and points are rounded from where they lie
+/// in the font, not from the glyph's corner, so they stay in order: no point leaves the bounds.
+fn on_grid(glyph: &Glyph, steps: f64) -> OnGrid {
+    let mut exact = true;
+    let mut snap = |value: f64| {
+        let snapped = (value * steps).round();
+        exact &= snapped == value * steps;
+        snapped as i64
     };
-    if !matches!(tokens.next(), Some(TokenTree::Punct(punct)) if punct.as_char() == ',') {
-        panic!("Expected name of new font type to be followed by a comma ");
-    };
-    let Some(TokenTree::Literal(font_path)) = tokens.next() else {
-        panic!("Expected string literal of the font file's path as the second argument.");
-    };
-    let l = font_path.to_string();
-    let Some(path) = l.strip_prefix('"').and_then(|l| l.strip_suffix('"')) else {
-        panic!("Expected second argument to be the font file path as a string literal.")
-    };
-    source.pop();
-    source.extend(Path::new(path).components());
-    let path = source;
-    let ttf_data = std::fs::read(&path)
-        .unwrap_or_else(|error| panic!("cannot read the font at {}: {error}", path.display()));
-    let mut settings = fontdue::FontSettings::default();
-    let mut subset_chars = None;
-    let mut store = false;
-    let mut grid: Option<u32> = None;
-
-    if tokens.clone().next().is_some_and(|t| matches!(t, TokenTree::Punct(punct) if punct.as_char() == ',')) {
-        _ = tokens.next();
-    }
-    loop {
-        match tokens.next() {
-            None => break,
-            Some(TokenTree::Punct(punct)) if punct.as_char() == ',' => continue,
-            Some(TokenTree::Ident(i)) => match i.to_string().as_str() {
-                "scale" => {
-                    assert!(matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':'));
-                    let TokenTree::Literal(lit) = tokens.next().unwrap() else {
-                        panic!("Expected float literal to follow scale:")
-                    };
-                    settings.scale = lit.to_string().parse().unwrap();
-                }
-                "chars" => {
-                    assert!(matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':'));
-                    let TokenTree::Literal(lit) = tokens.next().unwrap() else {
-                        panic!("Expected string literal to follow chars:")
-                    };
-                    // Through litrs rather than trimming the quotes off `to_string`, which leaves
-                    // escapes as their source characters and takes `"\u{b0}"` to mean nine glyphs.
-                    let lit = match litrs::StringLit::try_from(&lit) {
-                        Ok(lit) => lit,
-                        Err(err) => panic!("chars: expects a string literal: {err}"),
-                    };
-                    let mut chars = lit.value().chars().collect::<Vec<_>>();
-                    chars.sort_unstable();
-                    chars.dedup();
-                    subset_chars = Some(chars);
-                }
-                "store" => {
-                    assert!(matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':'));
-                    store = match tokens.next() {
-                        Some(TokenTree::Ident(b)) if b == "true" => true,
-                        Some(TokenTree::Ident(b)) if b == "false" => false,
-                        _ => panic!("Expected true or false to follow store:"),
-                    };
-                }
-                "grid" => {
-                    assert!(matches!(tokens.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':'));
-                    let TokenTree::Literal(lit) = tokens.next().unwrap() else {
-                        panic!("Expected an integer literal to follow grid:")
-                    };
-                    let g: u32 = lit.to_string().parse().expect("grid: expects an integer, such as 16");
-                    assert!(g.is_power_of_two() && g <= 1 << 16, "grid: must be a power of two up to 65536");
-                    grid = Some(g);
-                }
-                _ => unimplemented!(),
-            },
-            _ => unimplemented!(),
-        }
-    }
-
-    let font = fontdue::Font::from_bytes(ttf_data, settings).unwrap();
-    let glyph_indices = match &subset_chars {
-        None => (0..font.glyph_count()).collect::<Vec<_>>(),
-        Some(chars) => {
-            let mut indices = BTreeSet::from([0u16]);
-            for character in chars {
-                if let Some(index) = font.chars().get(character) {
-                    indices.insert(index.get());
-                }
-            }
-            indices.into_iter().collect()
-        }
-    };
-    let glyph_remap: HashMap<u16, u16> =
-        glyph_indices.iter().enumerate().map(|(new, old)| (*old, new as u16)).collect();
-
-    let none = || {
-        quote! {
-            ::core::option::Option::None
-        }
-    };
-    let name = match font.name() {
-        None => none(),
-        Some(name) => some(name),
-    };
-    let hash = font.file_hash();
-    let vmetrics = match font.vertical_line_metrics_em() {
-        None => none(),
-        Some(lm) => some(line_metrics_to_tokens(&lm)),
-    };
-    let hmetrics = match font.horizontal_line_metrics_em() {
-        None => none(),
-        Some(lm) => some(line_metrics_to_tokens(&lm)),
-    };
-    let units_per_em = font.units_per_em();
-    let horizontal_kern = match font.internal_horizontal_kern_map() {
-        None => none(),
-        Some(map) => {
-            // In order, as the map's own differs from build to build.
-            let pairs: BTreeMap<u32, i16> = map
-                .iter()
-                .filter_map(|(key, value)| {
-                    let left = glyph_remap.get(&((*key >> 16) as u16))?;
-                    let right = glyph_remap.get(&(*key as u16))?;
-                    Some(((u32::from(*left) << 16) | u32::from(*right), *value))
-                })
-                .collect();
-            let arms = pairs.iter().map(|(key, value)| {
-                quote! { #key => ::core::option::Option::Some(#value) }
-            });
-            quote! {
-                let scale = self.scale_factor(px);
-                let key = u32::from(left) << 16 | u32::from(right);
-                let value = match key {
-                    #(#arms,)*
-                    _ => None,
-                };
-                value.map(|value| value as f32 * scale)
-            }
-        }
-    };
-    // In order too.
-    let mut characters: Vec<char> = match subset_chars {
-        None => font.chars().keys().copied().collect(),
-        Some(chars) => chars,
-    };
-    characters.sort_unstable();
-    let glyph_lookup_arms = characters.iter().filter_map(|character| {
-        let index = *glyph_remap.get(&font.chars().get(character)?.get())?;
-        Some(quote! { #character => #index })
-    });
-    let glyph_count = glyph_indices.len() as u16;
-    assert!(store || grid.is_none(), "grid: only applies with store: true");
-    let (glyph_items, glyph_methods, infos) = if store {
-        store_items(&font, &glyph_indices, grid.unwrap_or(16), &type_name)
-    } else {
-        let glyphs: Vec<_> =
-            glyph_indices.iter().map(|index| &font.internal_glyph_slice()[*index as usize]).collect();
-        let infos = glyphs.iter().map(|glyph| fontdue::PathGlyph::from_glyph(glyph).info()).collect();
-        let glyphs = glyphs_to_tokens(&glyphs);
-        (
-            quote! {},
-            quote! {
-                #[inline(always)]
-                fn get_glyph_at_index(&self, index: u16) -> ::fontdue::GlyphRef<'_> {
-                    #glyphs
-                    GLYPHS[index as usize].into()
-                }
-            },
-            infos,
-        )
-    };
-    let capacity = raster_capacity_tokens(&infos, units_per_em);
-    quote! {
-        // Has cargo build the font again when its file changes. Nothing reads the bytes, so they
-        // are not linked.
-        const _: &[u8] = ::core::include_bytes!(#font_path);
-
-        #glyph_items
-
-        #[derive(Clone, Copy)]
-        pub struct #type_name;
-
-        impl #type_name {
-            #capacity
-        }
-
-        impl ::fontdue::FontRepr for #type_name {
-            #[inline(always)]
-            fn name(&self) -> Option<&str> {
-                #name
-            }
-
-            #[inline(always)]
-            fn file_hash(&self) -> usize {
-                #hash
-            }
-
-            #[inline]
-            fn horizontal_line_metrics_em(&self) -> Option<::fontdue::LineMetrics> {
-                #hmetrics
-            }
-
-            #[inline]
-            fn vertical_line_metrics_em(&self) -> Option<::fontdue::LineMetrics> {
-                #vmetrics
-            }
-
-            #[inline]
-            fn units_per_em(&self) -> f32 {
-                #units_per_em
-            }
-
-            #[inline]
-            fn horizontal_kern_indexed(&self, left: u16, right: u16, px: f32) -> Option<f32> {
-                #horizontal_kern
-            }
-
-            /// Finds the internal glyph index for the given character. If the character is not present in
-            /// the font then 0 is returned.
-            #[inline]
-            fn lookup_glyph_index(&self, character: char) -> u16 {
-                match character {
-                    #(#glyph_lookup_arms,)*
-                    _ => 0,
-                }
-            }
-
-            #glyph_methods
-
-            /// Gets the total glyphs in the font.
-            #[inline(always)]
-            fn glyph_count(&self) -> u16 {
-                #glyph_count
-            }
-        }
-    }
-}
-
-/// `raster_capacity` for glyphs with these outlines, from the largest diagonal among them.
-fn raster_capacity_tokens(infos: &[fontdue::OutlineInfo], units_per_em: f32) -> proc_macro2::TokenStream {
-    let diagonal = infos
+    let bounds = glyph.bounds();
+    let (left, bottom) = (f64::from(bounds.xmin), f64::from(bounds.ymin));
+    let (right, top) = (left + f64::from(bounds.width), bottom + f64::from(bounds.height));
+    let (xmin, xmax, ymin, ymax) = (snap(left), snap(right), snap(bottom), snap(top));
+    let points = glyph
+        .points()
         .iter()
-        .map(|info| f64::from(info.bounds.width).hypot(f64::from(info.bounds.height)) * f64::from(info.unit))
-        .fold(0.0, f64::max);
-    // Rounded up, so the device's product is never below the exact one.
-    let mut diagonal_f32 = diagonal as f32;
-    if f64::from(diagonal_f32) < diagonal {
-        diagonal_f32 = f32::from_bits(diagonal_f32.to_bits() + 1);
-    }
-    quote! {
-        /// Raster buffer length, in f32s and including the three slack slots, that fits any glyph
-        /// of this font at `px`, upright or under a transform that lengthens vectors by at most
-        /// `stretch` (1 for a rotation), at any pen. It is at least what
-        /// `fontdue::transformed_raster_capacity` gives for the same font, `px` and transform,
-        /// and being `const` it can size a static buffer for `Raster::from_slice`.
-        ///
-        /// # Panics
-        ///
-        /// If `px` or `stretch` is not positive and finite, or the length overflows `usize`.
-        pub const fn raster_capacity(px: f32, stretch: f32) -> usize {
-            assert!(
-                px > 0.0 && px <= f32::MAX && stretch > 0.0 && stretch <= f32::MAX,
-                "px and stretch must be positive and finite"
-            );
-            let exact = stretch * (#diagonal_f32 * (px / #units_per_em));
-            // The ceiling, by conversion: `f32::ceil` needs `std`. The conversion saturates, so
-            // an infinite side fails the multiplication below.
-            let whole = exact as usize;
-            let side = if (whole as f32) < exact { whole.saturating_add(1) } else { whole };
-            // One pixel more than `transformed_raster_capacity` adds, for the rounding that
-            // differs between this product and its per-glyph one.
-            let side = side.saturating_add(3);
-            match side.checked_mul(side) {
-                Some(area) if area <= usize::MAX - 3 => area + 3,
-                _ => panic!("raster dimensions overflow usize"),
-            }
-        }
+        .map(|&[x, y]| [snap(left + f64::from(x)) - xmin, ymax - snap(top - f64::from(y))])
+        .collect();
+    OnGrid {
+        xmin,
+        ymin,
+        width: xmax - xmin,
+        height: ymax - ymin,
+        points,
+        exact,
     }
 }
 
-/// The store-backed half of a baked font: the store's tables as statics, and the `FontRepr`
-/// methods that draw from them.
-fn store_items(
-    font: &fontdue::Font,
-    glyph_indices: &[u16],
-    grid: u32,
-    type_name: &proc_macro2::Ident,
-) -> (proc_macro2::TokenStream, proc_macro2::TokenStream, Vec<fontdue::OutlineInfo>) {
+impl OnGrid {
+    fn fits(&self) -> bool {
+        let corner = |v| i16::try_from(v).is_ok();
+        let size = |v| u16::try_from(v).is_ok();
+        corner(self.xmin) && corner(self.ymin) && size(self.width) && size(self.height)
+    }
+}
+
+/// The glyphs as `GridPoints`, each a range of one static of points and one of contours, shared
+/// with any glyph whose values are the same.
+fn gridded(glyphs: &[&Glyph]) -> Outlines {
+    let fitting = (0..=16).map_while(|shift| {
+        let steps = f64::from(1u32 << shift);
+        let glyphs: Vec<OnGrid> = glyphs.iter().map(|glyph| on_grid(glyph, steps)).collect();
+        glyphs.iter().all(OnGrid::fits).then_some((1.0 / steps as f32, glyphs))
+    });
+    let mut best = None;
+    for (unit, glyphs) in fitting {
+        let exact = glyphs.iter().all(|glyph| glyph.exact);
+        best = Some((unit, glyphs));
+        if exact {
+            break;
+        }
+    }
+    let (unit, snapped) = best.expect("the font's glyphs are too large for 16-bit points; use store: true");
+
+    let (mut points, mut contours) = (Vec::new(), Vec::new());
+    let records: Vec<GridGlyph> = glyphs
+        .iter()
+        .zip(&snapped)
+        .map(|(glyph, on_grid)| {
+            let small = |value: i64| value as u16; // `fits` checked the size, which bounds the points.
+            let outline: Vec<[u16; 2]> = on_grid.points.iter().map(|p| p.map(small)).collect();
+            let ends = [glyph.contours().len() as u32].into_iter().chain(glyph.contours().iter().copied());
+            let ends: Vec<u16> = ends
+                .map(|end| end.try_into().expect("a glyph has over 65,535 points; use store: true"))
+                .collect();
+            GridGlyph {
+                xmin: on_grid.xmin as i16,
+                ymin: on_grid.ymin as i16,
+                width: small(on_grid.width),
+                height: small(on_grid.height),
+                advance_width: glyph.advance_width() as u16,
+                contours: share(&mut contours, &ends)
+                    .try_into()
+                    .expect("the font has too many contours for 16-bit points; use store: true or chars:"),
+                points: share(&mut points, &outline) as u32,
+            }
+        })
+        .collect();
+    let infos = snapped
+        .iter()
+        .map(|glyph| OutlineInfo {
+            bounds: fontdue::OutlineBounds {
+                xmin: glyph.xmin as f32,
+                ymin: glyph.ymin as f32,
+                width: glyph.width as f32,
+                height: glyph.height as f32,
+            },
+            unit,
+            advance_width: 0.0,
+            advance_height: 0.0,
+        })
+        .collect();
+    let records = records.iter().map(
+        |GridGlyph {
+             xmin,
+             ymin,
+             width,
+             height,
+             advance_width,
+             contours,
+             points,
+         }| {
+            quote! {
+                ::fontdue::GridGlyph {
+                    xmin: #xmin,
+                    ymin: #ymin,
+                    width: #width,
+                    height: #height,
+                    advance_width: #advance_width,
+                    contours: #contours,
+                    points: #points
+                }
+            }
+        },
+    );
+    let tables = [
+        table("GLYPHS", quote! { ::fontdue::GridGlyph }, records),
+        table("CONTOURS", quote! { u16 }, contours),
+        table("POINTS", quote! { [u16; 2] }, points.iter().map(|[x, y]| quote! { [#x, #y] })),
+    ];
+    let value = quote! {
+        // SAFETY: the macro placed every point inside its glyph's bounds, on a grid of 2^-16 or more.
+        unsafe {
+            ::fontdue::GridPoints::new(::fontdue::GridParts {
+                unit: #unit,
+                glyphs: &GLYPHS,
+                contours: &CONTOURS,
+                points: &POINTS,
+            })
+        }
+    };
+    (quote! { ::fontdue::GridPoints }, quote! { #(#tables)* }, value, infos)
+}
+
+/// The glyphs as a compressed store.
+fn stored(glyphs: &[&Glyph], grid: u32) -> Outlines {
     use fontdue::OutlineSource;
     use fontdue::store::{Store, encode};
     let shift = grid.trailing_zeros() as u8;
-    let inputs: Vec<encode::GlyphInput> = glyph_indices
-        .iter()
-        .map(|&index| encode::glyph_input(&font.internal_glyph_slice()[index as usize], shift))
-        .collect();
+    let inputs: Vec<encode::GlyphInput> =
+        glyphs.iter().map(|glyph| encode::glyph_input(glyph, shift)).collect();
     let bytes = encode::encode(&inputs, shift);
     let words: Vec<u32> = bytes.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
     // SAFETY: reinterpreting initialized u32s as their bytes, which is how the store reads them.
@@ -407,79 +469,35 @@ fn store_items(
     // point inside its glyph's bounds. The emitted store is exactly these parts.
     let store = Store::new(view).unwrap_or_else(|e| panic!("the encoded store failed its own check: {e:?}"));
     let p = store.parts();
-    let (grid_value, id_bits, xy_bits, glyph_count, pool_count) =
-        (p.grid, p.id_bits, p.xy_bits, p.glyph_count, p.pool_count);
-    let (counts, bits, fast) = (p.step_counts, p.step_bits, p.step_fast);
-    let (pool_offsets, glyphs, stream) = (p.pool_offsets, p.glyphs, p.words);
-    let name = quote::format_ident!("__FONTDUE_STORE_{}", type_name);
-    let items = quote! {
-        #[doc(hidden)]
-        #[allow(non_upper_case_globals)]
+    let tables = [
+        table("STEP_BITS", quote! { u16 }, p.step_bits),
+        table("STEP_FAST", quote! { u32 }, p.step_fast),
+        table("POOL_OFFSETS", quote! { u32 }, p.pool_offsets),
+        table("GLYPHS", quote! { u32 }, p.glyphs),
+        table("WORDS", quote! { u32 }, p.words),
+    ];
+    let (grid, id_bits, xy_bits, glyph_count, pool_count, counts) =
+        (p.grid, p.id_bits, p.xy_bits, p.glyph_count, p.pool_count, p.step_counts);
+    let value = quote! {
         // SAFETY: these parts come from a store the macro built and checked with `Store::new`.
-        static #name: ::fontdue::store::Store<'static> = unsafe {
+        unsafe {
             ::fontdue::store::Store::from_parts(::fontdue::store::Parts {
-                grid: #grid_value,
+                grid: #grid,
                 id_bits: #id_bits,
                 xy_bits: #xy_bits,
                 glyph_count: #glyph_count,
                 pool_count: #pool_count,
                 step_counts: [#(#counts),*],
-                step_bits: &[#(#bits),*],
-                step_fast: &[#(#fast),*],
-                pool_offsets: &[#(#pool_offsets),*],
-                glyphs: &[#(#glyphs),*],
-                words: &[#(#stream),*],
+                step_bits: &STEP_BITS,
+                step_fast: &STEP_FAST,
+                pool_offsets: &POOL_OFFSETS,
+                glyphs: &GLYPHS,
+                words: &WORDS,
             })
-        };
-    };
-    let methods = quote! {
-        #[inline]
-        fn get_glyph_at_index(&self, index: u16) -> ::fontdue::GlyphRef<'_> {
-            ::fontdue::GlyphRef::from_source(&#name, index)
-        }
-
-        #[inline]
-        fn rasterize_indexed<'r>(
-            &self,
-            canvas: &'r mut ::fontdue::raster::Raster<'_>,
-            index: u16,
-            px: f32,
-        ) -> (::fontdue::Metrics, ::fontdue::raster::BitmapIter<'r>) {
-            ::fontdue::font::rasterize_source_indexed(canvas, &#name, index, self.scale_factor(px), ::fontdue::Columns::Pixel)
-        }
-
-        #[inline]
-        fn rasterize_indexed_subpixel<'r>(
-            &self,
-            canvas: &'r mut ::fontdue::raster::Raster<'_>,
-            index: u16,
-            px: f32,
-        ) -> (::fontdue::Metrics, ::fontdue::raster::BitmapIter<'r>) {
-            ::fontdue::font::rasterize_source_indexed(canvas, &#name, index, self.scale_factor(px), ::fontdue::Columns::Subpixel)
-        }
-
-        #[inline]
-        fn rasterize_indexed_transformed<'r>(
-            &self,
-            canvas: &'r mut ::fontdue::raster::Raster<'_>,
-            index: u16,
-            px: f32,
-            transform: ::fontdue::Transform,
-            pen: (f32, f32),
-        ) -> (::fontdue::TransformedMetrics, ::fontdue::raster::BitmapIter<'r>) {
-            ::fontdue::rasterize_source_transformed_indexed(
-                canvas,
-                &#name,
-                index,
-                px,
-                self.scale_factor(px),
-                transform,
-                pen,
-            )
         }
     };
-    let infos = (0..glyph_indices.len() as u16).map(|glyph| store.info(glyph)).collect();
-    (items, methods, infos)
+    let infos = (0..glyphs.len() as u16).map(|glyph| store.info(glyph)).collect();
+    (quote! { ::fontdue::store::Store<'static> }, quote! { #(#tables)* }, value, infos)
 }
 
 #[cfg(test)]
@@ -487,14 +505,28 @@ mod tests {
     use super::*;
 
     /// The maps the macro reads iterate in an order of their own each time, which must not reach
-    /// what it emits: two builds of one source are to be the same.
+    /// what it emits: two builds of one source are to be the same. The font has a `kern` table.
     #[test]
     fn expansion_is_the_same_every_time() {
         let expand = || {
-            let input = r#"Font, "../../dev/resources/fonts/Roboto-Regular.ttf", scale: 32"#;
-            let source = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-            fontdue_font_from_file_impl(input.parse().unwrap(), source).to_string()
+            let input = r#"FONT, "../../dev/resources/fonts/GreatVibes-Regular.otf", scale: 32"#;
+            bake(input.parse().unwrap(), PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs")))
+                .to_string()
         };
         assert_eq!(expand(), expand());
+    }
+
+    #[test]
+    fn runs_break_where_a_character_or_a_glyph_skips() {
+        let run = |first, glyph, len| CharRun {
+            first,
+            glyph,
+            len,
+        };
+        let characters = [(32, 1), (33, 2), (34, 3), (40, 4), (41, 9), (42, 10), (43, 10)];
+        assert_eq!(
+            runs(characters.into_iter()),
+            [run(32, 1, 3), run(40, 4, 1), run(41, 9, 2), run(43, 10, 1)]
+        );
     }
 }

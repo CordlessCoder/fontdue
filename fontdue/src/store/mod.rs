@@ -376,6 +376,7 @@ pub struct Bounds {
 
 /// A parsed store. Everything is read in place from the blob; parsing only checks it and records
 /// where each part starts.
+#[derive(Clone, Copy)]
 pub struct Store<'a> {
     grid: f32,
     id_bits: u32,

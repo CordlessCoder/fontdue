@@ -3,8 +3,9 @@ use fontdue::{Font, FontRepr, FontSettings, Transform};
 use fontdue_macros::fontdue_font_from_file;
 use std::collections::HashMap;
 
-fontdue_font_from_file!(BakedRoboto, "../resources/fonts/Roboto-Regular.ttf", scale: 32);
-fontdue_font_from_file!(StoreRoboto, "../resources/fonts/Roboto-Regular.ttf", scale: 32, store: true);
+fontdue_font_from_file!(BAKED_ROBOTO, "../resources/fonts/Roboto-Regular.ttf", scale: 32);
+fontdue_font_from_file!(BAKED_INCONSOLATA, "../resources/fonts/Inconsolata-Regular.ttf", scale: 32);
+fontdue_font_from_file!(STORE_ROBOTO, "../resources/fonts/Roboto-Regular.ttf", scale: 32, store: true);
 
 /// Coverage by device pixel, pen-relative, zeros left out.
 type Image = HashMap<(i32, i32), u8>;
@@ -252,13 +253,36 @@ fn fold_and_rows_match_next_on_glyphs() {
 /// Measured worst: 0.0018, '1' at 225°. Leaving out horizontal edges gives 0.15 at 1°.
 const COVERAGE_BOUND: f64 = 0.005;
 
-/// Baked lines are the runtime lines, so the two render identically at any angle; the store is
-/// quantized, so it renders within a bound, and its generic and dynamic paths agree exactly.
+/// Inconsolata's points are baked without rounding, so they render as the runtime font's at any angle.
 #[test]
-fn sources_agree_when_transformed() {
+fn baked_points_agree_when_transformed() {
+    let font = Font::from_bytes(
+        &include_bytes!("../resources/fonts/Inconsolata-Regular.ttf")[..],
+        FontSettings {
+            scale: 32.0,
+            ..FontSettings::default()
+        },
+    )
+    .unwrap();
+    let (mut a, mut b) = (Raster::empty(), Raster::empty());
+    for degrees in [0, 15, 45, 90, 137, 200, 315] {
+        let r = (degrees as f32).to_radians();
+        let t = Transform::rotation(r.cos(), r.sin());
+        for index in 0..font.glyph_count() {
+            let runtime = transformed(&font, &mut a, index, 20.0, t, (0.25, 0.5));
+            let baked = transformed(&BAKED_INCONSOLATA, &mut b, index, 20.0, t, (0.25, 0.5));
+            assert!(runtime == baked, "glyph {index} at {degrees}°");
+        }
+    }
+}
+
+/// The store is quantized, so it renders within a bound of the runtime lines, and its generic and
+/// dynamic paths agree exactly.
+#[test]
+fn a_store_agrees_when_transformed() {
     let font = roboto_32();
-    let (mut a, mut b, mut c, mut d) = (Raster::empty(), Raster::empty(), Raster::empty(), Raster::empty());
-    let store = &StoreRoboto;
+    let (mut a, mut c, mut d) = (Raster::empty(), Raster::empty(), Raster::empty());
+    let store = &STORE_ROBOTO;
     let dynamic: &dyn FontRepr = store;
     let (mut sum, mut count, mut worst) = (0u64, 0u64, 0u8);
     for degrees in [0, 15, 45, 90, 137, 200, 315] {
@@ -266,8 +290,6 @@ fn sources_agree_when_transformed() {
         let t = Transform::rotation(r.cos(), r.sin());
         for index in 0..font.glyph_count() {
             let runtime = transformed(&font, &mut a, index, 20.0, t, (0.25, 0.5));
-            let baked = transformed(&BakedRoboto, &mut b, index, 20.0, t, (0.25, 0.5));
-            assert!(runtime == baked, "glyph {index} at {degrees}°");
             let generic = transformed(store, &mut c, index, 20.0, t, (0.25, 0.5));
             let glyph = dynamic.get_glyph_at_index(index);
             let scale = dynamic.scale_factor(20.0);
@@ -310,8 +332,8 @@ fn transformed_rejects_bad_pens() {
     }
 }
 
-/// Roboto with a fixed kerning for one pair, since no dev font has a `kern` table.
-struct Kerned(Font, (u16, u16), f32);
+/// Roboto with a fixed kerning for one pair, as it has no `kern` table.
+struct Kerned(Font, (u16, u16), i16);
 
 impl FontRepr for Kerned {
     fn name(&self) -> Option<&str> {
@@ -329,8 +351,8 @@ impl FontRepr for Kerned {
     fn units_per_em(&self) -> f32 {
         self.0.units_per_em()
     }
-    fn horizontal_kern_indexed(&self, left: u16, right: u16, px: f32) -> Option<f32> {
-        ((left, right) == self.1).then(|| self.2 * self.0.scale_factor(px))
+    fn kerning(&self, left: u16, right: u16) -> Option<i16> {
+        ((left, right) == self.1).then_some(self.2)
     }
     fn lookup_glyph_index(&self, character: char) -> u16 {
         self.0.lookup_glyph_index(character)
@@ -349,7 +371,7 @@ impl FontRepr for Kerned {
 fn pen_offsets_sum_kerned_advances() {
     let base = roboto();
     let (a, v) = (base.lookup_glyph_index('A'), base.lookup_glyph_index('V'));
-    let font = Kerned(base, (a, v), -74.0);
+    let font = Kerned(base, (a, v), -74);
     let font: &dyn FontRepr = &font;
     let px = 17.0;
     let advance = |c| font.metrics(c, px).advance_width;
@@ -373,7 +395,7 @@ fn pen_offsets_sum_kerned_advances() {
 }
 
 /// Computed at compile time, so a static buffer can be sized by it.
-const BAKED_CAPACITY_24: usize = BakedRoboto::raster_capacity(24.0, 1.0);
+const BAKED_CAPACITY_24: usize = BAKED_ROBOTO.raster_capacity(24.0, 1.0);
 
 /// The macro's `const` capacity is at least the runtime one over every character of the font,
 /// and not much more, for raw and store fonts.
@@ -386,8 +408,10 @@ fn baked_capacity_covers_the_font() {
     let sum = a * a + b * b + c * c + d * d;
     let det = a * d - b * c;
     let stretch = ((sum + (sum * sum - 4.0 * det * det).sqrt()) / 2.0).sqrt();
-    let fonts: [(&dyn FontRepr, fn(f32, f32) -> usize); 2] =
-        [(&BakedRoboto, BakedRoboto::raster_capacity), (&StoreRoboto, StoreRoboto::raster_capacity)];
+    let fonts: [(&dyn FontRepr, fn(f32, f32) -> usize); 2] = [
+        (&BAKED_ROBOTO, |px, stretch| BAKED_ROBOTO.raster_capacity(px, stretch)),
+        (&STORE_ROBOTO, |px, stretch| STORE_ROBOTO.raster_capacity(px, stretch)),
+    ];
     for (font, capacity) in fonts {
         for px in [8.0, 24.0, 64.0, 300.0] {
             for (transform, stretch) in [(Transform::IDENTITY, 1.0), (Transform::new(a, b, c, d), stretch)] {
@@ -400,7 +424,7 @@ fn baked_capacity_covers_the_font() {
             }
         }
     }
-    assert_eq!(BAKED_CAPACITY_24, BakedRoboto::raster_capacity(24.0, 1.0));
+    assert_eq!(BAKED_CAPACITY_24, BAKED_ROBOTO.raster_capacity(24.0, 1.0));
 }
 
 /// The capacity fits every glyph of the text at every angle and pen, for a rotation and for a

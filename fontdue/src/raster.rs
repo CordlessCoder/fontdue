@@ -4,6 +4,7 @@
 //! [`rasterize_path`](crate::rasterize_path) is the safe way to fill a path.
 
 use crate::math::Point;
+use crate::outline::{StoredEnd, StoredPoint};
 
 /// Whether a scale keeps every coordinate the sources may have, zero or at least 2^-60, at zero or
 /// at least 2^-80.
@@ -311,30 +312,34 @@ impl<'s, 'b> Sink<'s, 'b> {
 
     /// Draws stored contours, holding the previous point in registers rather than in the sink.
     #[inline(always)]
-    pub(crate) fn contours(&mut self, points: &[[f32; 2]], contours: &[u32]) {
+    pub(crate) fn contours<P: StoredPoint, E: StoredEnd>(&mut self, points: &[P], contours: &[E]) {
         // Decided once, not per segment: with both edges in one loop body the crossing loop ran a
         // register short.
         if self.guard {
             self.contours_careful(points, contours)
         } else {
-            self.contours_with::<false>(points, contours)
+            self.contours_with::<false, _, _>(points, contours)
         }
     }
 
     /// Out of line, which keeps its registers out of the loop that draws nearly every glyph.
     #[cold]
     #[inline(never)]
-    fn contours_careful(&mut self, points: &[[f32; 2]], contours: &[u32]) {
-        self.contours_with::<true>(points, contours)
+    fn contours_careful<P: StoredPoint, E: StoredEnd>(&mut self, points: &[P], contours: &[E]) {
+        self.contours_with::<true, _, _>(points, contours)
     }
 
     #[inline(always)]
-    fn contours_with<const GUARD: bool>(&mut self, points: &[[f32; 2]], contours: &[u32]) {
+    fn contours_with<const GUARD: bool, P: StoredPoint, E: StoredEnd>(
+        &mut self,
+        points: &[P],
+        contours: &[E],
+    ) {
         let (cells, place) = (self.cells, self.place);
         crate::outline::each_contour(points, contours, |&first, rest| {
-            let mut last = place.apply(first);
+            let mut last = place.apply(first.xy());
             for &point in rest {
-                let placed = place.apply(point);
+                let placed = place.apply(point.xy());
                 cells.edge_with::<GUARD>(last, placed);
                 last = placed;
             }

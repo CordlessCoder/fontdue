@@ -7,7 +7,7 @@ use crate::font::MAX_DIMENSION;
 use crate::outline::{GlyphRef, OutlineInfo, PathEvent, PathSource};
 use crate::path::{Affine, Iter, Outline, Transform, TransformedMetrics, fill, split_pen};
 use crate::platform::{as_i32_unchecked, ceil, sqrt};
-use crate::raster::{BitmapIter, Raster};
+use crate::raster::Raster;
 
 /// A point's position in device pixels, relative to the whole-pixel part of the pen: outline units
 /// to pen-relative y-down units, then the transform, then the pen's fraction, folded into one
@@ -104,74 +104,6 @@ pub fn rasterize_source_transformed<S: PathSource + ?Sized>(
     rasterize_with(canvas, &source.info(glyph), scale, transform, pen, Iter(measure), Iter(draw))
 }
 
-/// `FontRepr::rasterize_indexed_transformed` over a source, generically, for fonts the macro
-/// backs with a store. `scale` is the font's `scale_factor(px)`.
-#[doc(hidden)]
-#[inline]
-pub fn rasterize_source_transformed_indexed<'r, S: PathSource + ?Sized>(
-    canvas: &'r mut Raster<'_>,
-    source: &S,
-    glyph: u16,
-    px: f32,
-    scale: f32,
-    transform: Transform,
-    pen: (f32, f32),
-) -> (TransformedMetrics, BitmapIter<'r>) {
-    if px == 0.0 {
-        canvas.resize(0, 0);
-        return (TransformedMetrics::default(), canvas.get_bitmap_iter());
-    }
-    let metrics = rasterize_source_transformed(canvas, source, glyph, scale, transform, pen);
-    (metrics, canvas.get_bitmap_iter())
-}
-
-/// Glyph indices and unrounded pen offsets along the baseline for one line of text, with
-/// kerning: each offset is the previous one plus the previous glyph's advance plus the pair's
-/// kerning. No line breaking and no control-character handling. Place glyph `i` with its offset
-/// `o` at `origin + transform.apply(o, 0.0)`. After the iterator is exhausted,
-/// [`advance`](PenOffsets::advance) is the total advance, for centring.
-pub struct PenOffsets<'a, F: FontRepr + ?Sized> {
-    font: &'a F,
-    chars: core::str::Chars<'a>,
-    px: f32,
-    scale: f32,
-    previous: Option<u16>,
-    pen: f32,
-}
-
-impl<'a, F: FontRepr + ?Sized> PenOffsets<'a, F> {
-    pub fn new(font: &'a F, text: &'a str, px: f32) -> Self {
-        PenOffsets {
-            font,
-            chars: text.chars(),
-            px,
-            scale: font.scale_factor(px),
-            previous: None,
-            pen: 0.0,
-        }
-    }
-
-    /// The pen offset after the glyphs yielded so far.
-    pub fn advance(&self) -> f32 {
-        self.pen
-    }
-}
-
-impl<F: FontRepr + ?Sized> Iterator for PenOffsets<'_, F> {
-    type Item = (u16, f32);
-
-    fn next(&mut self) -> Option<(u16, f32)> {
-        let index = self.font.lookup_glyph_index(self.chars.next()?);
-        if let Some(previous) = self.previous {
-            self.pen += self.font.horizontal_kern_indexed(previous, index, self.px).unwrap_or(0.0);
-        }
-        let offset = self.pen;
-        self.pen += self.font.get_glyph_at_index(index).info().advance_width * self.scale;
-        self.previous = Some(index);
-        Some((index, offset))
-    }
-}
-
 /// Raster buffer length, in f32s and including the three slack slots, that fits every glyph of
 /// `text` at `px` under `transform` followed by any rotation, at any pen. For
 /// [`Raster::from_slice`] over a buffer sized once.
@@ -190,7 +122,7 @@ pub fn transformed_raster_capacity<F: FontRepr + ?Sized>(
     let stretch = transform.stretch();
     let mut most = 0;
     for c in text.chars() {
-        let info = font.get_glyph_at_index(font.lookup_glyph_index(c)).info();
+        let info = font.glyph_info(font.lookup_glyph_index(c));
         let b = info.bounds.scale(scale * info.unit);
         let side = ceil(stretch * sqrt(b.width * b.width + b.height * b.height)) + 2.0;
         assert!((0.0..=MAX_DIMENSION).contains(&side), "px or transform out of range");

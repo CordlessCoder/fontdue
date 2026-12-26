@@ -3,7 +3,7 @@ use fontdue::{Cached, Font, FontRepr, FontSettings, GlyphRef, LazyFont, LineMetr
 use fontdue_macros::fontdue_font_from_file;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fontdue_font_from_file!(StoreRoboto, "../resources/fonts/Roboto-Regular.ttf", scale: 32, store: true);
+fontdue_font_from_file!(STORE_ROBOTO, "../resources/fonts/Roboto-Regular.ttf", scale: 32, store: true);
 
 const ROBOTO: &[u8] = include_bytes!("../resources/fonts/Roboto-Regular.ttf");
 
@@ -64,11 +64,11 @@ fn cached_lazy_font_renders_like_the_eager_font() {
 #[test]
 fn cached_store_renders_like_the_store() {
     let mut words = vec![0u32; 4_000];
-    let cached = Cached::new(StoreRoboto, &mut words);
+    let cached = Cached::new(STORE_ROBOTO, &mut words);
     let (mut a, mut b) = (Raster::empty(), Raster::empty());
     for _ in 0..2 {
-        for index in 0..StoreRoboto.glyph_count() {
-            assert_eq!(render(&cached, &mut b, index), render(&StoreRoboto, &mut a, index), "glyph {index}");
+        for index in 0..STORE_ROBOTO.glyph_count() {
+            assert_eq!(render(&cached, &mut b, index), render(&STORE_ROBOTO, &mut a, index), "glyph {index}");
         }
     }
 }
@@ -107,8 +107,8 @@ impl FontRepr for Counting<'_> {
     fn units_per_em(&self) -> f32 {
         self.font.units_per_em()
     }
-    fn horizontal_kern_indexed(&self, left: u16, right: u16, px: f32) -> Option<f32> {
-        self.font.horizontal_kern_indexed(left, right, px)
+    fn kerning(&self, left: u16, right: u16) -> Option<i16> {
+        self.font.kerning(left, right)
     }
     fn lookup_glyph_index(&self, character: char) -> u16 {
         self.font.lookup_glyph_index(character)

@@ -381,8 +381,8 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
         self.font.scale_factor(px)
     }
 
-    fn horizontal_kern_indexed(&self, left: u16, right: u16, px: f32) -> Option<f32> {
-        self.font.horizontal_kern_indexed(left, right, px)
+    fn kerning(&self, left: u16, right: u16) -> Option<i16> {
+        self.font.kerning(left, right)
     }
 
     fn lookup_glyph_index(&self, character: char) -> u16 {

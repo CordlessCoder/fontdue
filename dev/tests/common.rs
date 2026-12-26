@@ -4,38 +4,67 @@ use fontdue::Columns::{Pixel, Subpixel};
 use fontdue::{Font, FontRepr, FontSettings};
 use fontdue_macros::fontdue_font_from_file;
 
-fontdue_font_from_file!(BakedRoboto, "../resources/fonts/Roboto-Regular.ttf", scale: 32);
-fontdue_font_from_file!(BakedRobotoAscii, "../resources/fonts/Roboto-Regular.ttf", scale: 32, chars: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
-fontdue_font_from_file!(BakedRobotoEscaped, "../resources/fonts/Roboto-Regular.ttf", scale: 32, chars: "AB\u{00b0}");
-fontdue_font_from_file!(BakedRobotoRaw, "../resources/fonts/Roboto-Regular.ttf", scale: 32, chars: r"AB\");
+fontdue_font_from_file!(BAKED_ROBOTO, "../resources/fonts/Roboto-Regular.ttf", scale: 32);
+fontdue_font_from_file!(BAKED_ROBOTO_ASCII, "../resources/fonts/Roboto-Regular.ttf", scale: 32, chars: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+fontdue_font_from_file!(BAKED_ROBOTO_ESCAPED, "../resources/fonts/Roboto-Regular.ttf", scale: 32, chars: "AB\u{00b0}");
+fontdue_font_from_file!(BAKED_ROBOTO_RAW, "../resources/fonts/Roboto-Regular.ttf", scale: 32, chars: r"AB\");
 
-#[test]
-fn baked_and_runtime_render_identically() {
+fontdue_font_from_file!(BAKED_INCONSOLATA, "../resources/fonts/Inconsolata-Regular.ttf", scale: 32);
+
+/// Every glyph of `baked` against the runtime font it came from at `px`: the largest difference in a
+/// pixel, and how many pixels differ at all.
+fn baked_against_runtime(baked: &dyn FontRepr, file: &str, px: f32) -> (u8, usize) {
+    let data = std::fs::read(format!("{}/resources/fonts/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let runtime = Font::from_bytes(
-        &include_bytes!("../resources/fonts/Roboto-Regular.ttf")[..],
+        data,
         FontSettings {
             scale: 32.0,
             ..FontSettings::default()
         },
     )
     .unwrap();
-    let baked = BakedRoboto;
-    let mut runtime_raster = fontdue::raster::Raster::empty();
-    let mut baked_raster = fontdue::raster::Raster::empty();
-
+    let (mut a, mut b) = (fontdue::raster::Raster::empty(), fontdue::raster::Raster::empty());
     assert_eq!(runtime.glyph_count(), baked.glyph_count());
+    let (mut most, mut moved) = (0, 0);
     for index in 0..runtime.glyph_count() {
-        let (runtime_metrics, runtime_bitmap) = runtime.rasterize_indexed(&mut runtime_raster, index, 32.0);
-        let (baked_metrics, baked_bitmap) = baked.rasterize_indexed(&mut baked_raster, index, 32.0);
-        assert_eq!(runtime_metrics, baked_metrics, "glyph {index}");
-        assert_eq!(runtime_bitmap.collect::<Vec<_>>(), baked_bitmap.collect::<Vec<_>>(), "glyph {index}");
+        let (runtime_metrics, runtime_bitmap) = runtime.rasterize_indexed(&mut a, index, px);
+        let (baked_metrics, baked_bitmap) = baked.rasterize_indexed(&mut b, index, px);
+        let size = |m: fontdue::Metrics| (m.xmin, m.ymin, m.width, m.height, m.advance_width);
+        assert_eq!(size(runtime_metrics), size(baked_metrics), "glyph {index}");
+        for (x, y) in runtime_bitmap.zip(baked_bitmap) {
+            most = most.max(x.abs_diff(y));
+            moved += (x != y) as usize;
+        }
+    }
+    (most, moved)
+}
+
+/// Inconsolata's points at this scale all lie on a grid 16 bits can span, so nothing is rounded.
+#[test]
+fn baked_and_runtime_render_identically() {
+    for px in [11.0, 32.0, 64.0] {
+        assert_eq!(
+            baked_against_runtime(&BAKED_INCONSOLATA, "Inconsolata-Regular.ttf", px),
+            (0, 0),
+            "{px} px"
+        );
+    }
+}
+
+/// Roboto's em is 2,048 units and some of its glyphs are scaled copies of others, so its points are rounded
+/// to 1/16 of a unit.
+#[test]
+fn a_baked_font_too_fine_for_16_bits_is_rounded() {
+    for px in [11.0, 32.0, 64.0] {
+        let (most, moved) = baked_against_runtime(&BAKED_ROBOTO, "Roboto-Regular.ttf", px);
+        assert!(most <= 1 && moved > 0, "{px} px: most {most}, moved {moved}");
     }
 }
 
 #[test]
 fn baked_subset_contains_only_requested_characters() {
-    let baked = BakedRobotoAscii;
-    assert!(baked.glyph_count() < BakedRoboto.glyph_count());
+    let baked = &BAKED_ROBOTO_ASCII;
+    assert!(baked.glyph_count() < BAKED_ROBOTO.glyph_count());
     assert_ne!(baked.lookup_glyph_index('A'), 0);
     assert_eq!(baked.lookup_glyph_index('é'), 0);
 }
@@ -97,21 +126,69 @@ fn subpixel_triplet_average_matches_grayscale() {
 fn baked_subset_unescapes_the_char_literal() {
     // Trimming the quotes off the literal's source text would put `\`, `u`, `{`, `0`, `b` in the
     // subset and leave the degree sign out.
-    assert_eq!(BakedRobotoEscaped.glyph_count(), 4);
-    assert_ne!(BakedRobotoEscaped.lookup_glyph_index('\u{00b0}'), 0);
-    assert_eq!(BakedRobotoEscaped.lookup_glyph_index('u'), 0);
-    assert_eq!(BakedRobotoEscaped.lookup_glyph_index('\\'), 0);
+    assert_eq!(BAKED_ROBOTO_ESCAPED.glyph_count(), 4);
+    assert_ne!(BAKED_ROBOTO_ESCAPED.lookup_glyph_index('\u{00b0}'), 0);
+    assert_eq!(BAKED_ROBOTO_ESCAPED.lookup_glyph_index('u'), 0);
+    assert_eq!(BAKED_ROBOTO_ESCAPED.lookup_glyph_index('\\'), 0);
 
-    assert_eq!(BakedRobotoRaw.glyph_count(), 4);
-    assert_ne!(BakedRobotoRaw.lookup_glyph_index('\\'), 0);
+    assert_eq!(BAKED_ROBOTO_RAW.glyph_count(), 4);
+    assert_ne!(BAKED_ROBOTO_RAW.lookup_glyph_index('\\'), 0);
 }
 
 #[test]
 fn baked_subset_tolerates_repeated_characters() {
-    assert_eq!(BakedRobotoEscaped.glyph_count(), BakedRobotoRepeat.glyph_count());
+    assert_eq!(BAKED_ROBOTO_ESCAPED.glyph_count(), BAKED_ROBOTO_REPEAT.glyph_count());
 }
 
-fontdue_font_from_file!(BakedRobotoRepeat, "../resources/fonts/Roboto-Regular.ttf", scale: 32, chars: "AABB\u{00b0}");
+fontdue_font_from_file!(BAKED_ROBOTO_REPEAT, "../resources/fonts/Roboto-Regular.ttf", scale: 32, chars: "AABB\u{00b0}");
+
+/// The subsets number their glyphs apart, so a cache keyed on the config must not mix them up.
+#[test]
+fn subsets_of_one_font_do_not_share_configs() {
+    use fontdue::layout::{CoordinateSystem, Layout, TextStyle};
+    let key = |font: &dyn FontRepr, text: &str| {
+        let mut layout: Layout = Layout::new(CoordinateSystem::PositiveYDown);
+        layout.append(&[font], &TextStyle::new(text, 32.0, 0));
+        layout.glyphs()[0].key
+    };
+    let (a, b) = (key(&BAKED_ROBOTO_ESCAPED, "A"), key(&BAKED_ROBOTO_RAW, "\\"));
+    assert_eq!(a.glyph_index, 1);
+    assert_ne!(a.font_hash, b.font_hash);
+}
+
+fontdue_font_from_file!(BAKED_VIBES, "../resources/fonts/GreatVibes-Regular.otf", scale: 32);
+// None of the font's kerned pairs is left.
+fontdue_font_from_file!(BAKED_VIBES_ZERO, "../resources/fonts/GreatVibes-Regular.otf", scale: 32, chars: "0");
+fontdue_font_from_file!(BAKED_VIBES_SOME, "../resources/fonts/GreatVibes-Regular.otf", scale: 32, chars: "PoTi.");
+
+#[test]
+fn baked_fonts_kern_and_look_up_as_the_runtime_font() {
+    let runtime = Font::from_bytes(
+        &include_bytes!("../resources/fonts/GreatVibes-Regular.otf")[..],
+        FontSettings::default(),
+    )
+    .unwrap();
+    for character in '\0'..='\u{ffff}' {
+        assert_eq!(BAKED_VIBES.lookup_glyph_index(character), runtime.lookup_glyph_index(character));
+    }
+    let mut kerned = 0;
+    for left in 0..runtime.glyph_count() {
+        for right in 0..runtime.glyph_count() {
+            let kerning = runtime.horizontal_kern_indexed(left, right, 20.0);
+            assert_eq!(BAKED_VIBES.horizontal_kern_indexed(left, right, 20.0), kerning, "{left} {right}");
+            kerned += kerning.is_some() as usize;
+        }
+    }
+    assert!(kerned > 0);
+    let mut kept = 0;
+    for (left, right) in "PoTi.".chars().flat_map(|l| "PoTi.".chars().map(move |r| (l, r))) {
+        let kerning = runtime.horizontal_kern(left, right, 20.0);
+        assert_eq!(BAKED_VIBES_SOME.horizontal_kern(left, right, 20.0), kerning, "{left}{right}");
+        kept += kerning.is_some() as usize;
+    }
+    assert!(kept > 0);
+    assert_eq!(BAKED_VIBES_ZERO.horizontal_kern('0', '0', 20.0), None);
+}
 
 fn roboto() -> Font {
     Font::from_bytes(&include_bytes!("../resources/fonts/Roboto-Regular.ttf")[..], FontSettings::default())
@@ -281,13 +358,13 @@ fn sources_render_like_stored_lines() {
     }
 }
 
-fontdue_font_from_file!(StoreRoboto, "../resources/fonts/Roboto-Regular.ttf", scale: 32, store: true);
+fontdue_font_from_file!(STORE_ROBOTO, "../resources/fonts/Roboto-Regular.ttf", scale: 32, store: true);
 
 /// A store baked by the macro renders within the quantization's error of the raw baked lines, at
 /// the same bitmap size.
 #[test]
 fn store_renders_within_tolerance_of_raw_baked() {
-    let (raw, store) = (BakedRoboto, StoreRoboto);
+    let (raw, store) = (&BAKED_ROBOTO, &STORE_ROBOTO);
     assert_eq!(raw.glyph_count(), store.glyph_count());
     let (mut a, mut b) = (fontdue::raster::Raster::empty(), fontdue::raster::Raster::empty());
     let (mut max, mut sum, mut n) = (0u8, 0u64, 0u64);
@@ -312,7 +389,7 @@ fn store_renders_within_tolerance_of_raw_baked() {
 /// The macro's generic override and `GlyphRef`'s dynamic dispatch draw the same bytes.
 #[test]
 fn store_generic_and_dyn_agree() {
-    let font = StoreRoboto;
+    let font = &STORE_ROBOTO;
     let (mut a, mut b) = (fontdue::raster::Raster::empty(), fontdue::raster::Raster::empty());
     for index in 0..font.glyph_count() {
         for (px, columns) in [(12.0, Pixel), (32.0, Pixel), (32.0, Subpixel)] {

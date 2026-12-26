@@ -1,7 +1,7 @@
 use crate::{
     Columns, LineMetrics, Metrics, Transform, TransformedMetrics,
     layout::GlyphRasterConfig,
-    outline::GlyphRef,
+    outline::{GlyphRef, OutlineInfo},
     raster::{BitmapIter, Raster},
 };
 
@@ -90,7 +90,13 @@ pub trait FontRepr {
     ///
     /// * `Option<f32>` - The horizontal scaled kerning value if one is present in the font for the
     /// given left and right pair, None otherwise.
-    fn horizontal_kern_indexed(&self, left: u16, right: u16, px: f32) -> Option<f32>;
+    #[inline(always)]
+    fn horizontal_kern_indexed(&self, left: u16, right: u16, px: f32) -> Option<f32> {
+        self.kerning(left, right).map(|units| f32::from(units) * self.scale_factor(px))
+    }
+
+    /// The kerning between two glyphs by index, in font units, if the font has any for the pair.
+    fn kerning(&self, left: u16, right: u16) -> Option<i16>;
 
     /// Retrieves the layout metrics for the given character. If the character isn't present in the
     /// font, then the layout for the font's default character is returned instead.
@@ -118,8 +124,14 @@ pub trait FontRepr {
     ///
     /// * `Metrics` - Sizing and positioning metadata for the glyph.
     fn metrics_indexed(&self, index: u16, px: f32) -> Metrics {
-        let glyph = self.get_glyph_at_index(index);
-        crate::font::metrics_raw(self.scale_factor(px), &glyph.info()).0
+        self.metrics_scaled(index, self.scale_factor(px))
+    }
+
+    /// [`metrics_indexed`](FontRepr::metrics_indexed) at a `scale` that
+    /// [`scale_factor`](FontRepr::scale_factor) gave, whose division a line of text needs once.
+    #[inline]
+    fn metrics_scaled(&self, index: u16, scale: f32) -> Metrics {
+        crate::font::metrics_raw(scale, &self.glyph_info(index)).0
     }
 
     /// Retrieves the layout rasterized bitmap for the given raster config. If the raster config's
@@ -325,6 +337,12 @@ pub trait FontRepr {
     fn glyph_count(&self) -> u16;
 
     fn get_glyph_at_index(&self, index: u16) -> GlyphRef<'_>;
+
+    /// The bounds and advances of the glyph at `index`, without its outline.
+    #[inline]
+    fn glyph_info(&self, index: u16) -> OutlineInfo {
+        self.get_glyph_at_index(index).info()
+    }
 
     /// Calls `f` with the glyph at `index`, decoded once where a font decodes on demand. A cache
     /// reads a glyph's info and outline through this.

@@ -133,20 +133,58 @@ impl<'p> PathGlyph<'p> {
     }
 }
 
+/// A point as an outline table keeps it.
+pub(crate) trait StoredPoint: Copy {
+    fn xy(self) -> [f32; 2];
+}
+
+impl StoredPoint for [f32; 2] {
+    #[inline(always)]
+    fn xy(self) -> [f32; 2] {
+        self
+    }
+}
+
+impl StoredPoint for [u16; 2] {
+    #[inline(always)]
+    fn xy(self) -> [f32; 2] {
+        [f32::from(self[0]), f32::from(self[1])]
+    }
+}
+
+/// The end index of a contour, as an outline table keeps it.
+pub(crate) trait StoredEnd: Copy {
+    fn index(self) -> usize;
+}
+
+impl StoredEnd for u32 {
+    #[inline(always)]
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl StoredEnd for u16 {
+    #[inline(always)]
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// Each contour of `points`, split at the end indices in `contours`. An end past the points or
 /// before the previous one ends the walk.
 #[inline(always)]
-pub(crate) fn each_contour<'p>(
-    points: &'p [[f32; 2]],
-    contours: &'p [u32],
-    mut f: impl FnMut(&'p [f32; 2], &'p [[f32; 2]]),
+pub(crate) fn each_contour<'p, P, E: StoredEnd>(
+    points: &'p [P],
+    contours: &'p [E],
+    mut f: impl FnMut(&'p P, &'p [P]),
 ) {
     let mut start = 0;
     for &end in contours {
-        let Some(contour) = points.get(start..end as usize) else {
+        let Some(contour) = points.get(start..end.index()) else {
             return;
         };
-        start = end as usize;
+        start = end.index();
         if let Some((first, rest)) = contour.split_first() {
             f(first, rest);
         }
@@ -156,19 +194,19 @@ pub(crate) fn each_contour<'p>(
 /// The events of stored contours, as a [`PathSource`] yields them. An end past the points or
 /// before the previous one ends the walk, as in [`each_contour`].
 #[derive(Clone)]
-pub(crate) struct PathEvents<'p> {
+pub(crate) struct PathEvents<'p, P = [f32; 2], E = u32> {
     /// The points after the current contour.
-    points: &'p [[f32; 2]],
-    contours: core::slice::Iter<'p, u32>,
+    points: &'p [P],
+    contours: core::slice::Iter<'p, E>,
     /// The index in the glyph's points of the first of `points`.
     start: usize,
     /// The current contour's points not yet yielded.
-    rest: core::slice::Iter<'p, [f32; 2]>,
+    rest: core::slice::Iter<'p, P>,
 }
 
-impl<'p> PathEvents<'p> {
+impl<'p, P, E> PathEvents<'p, P, E> {
     #[inline(always)]
-    pub(crate) fn new(points: &'p [[f32; 2]], contours: &'p [u32]) -> Self {
+    pub(crate) fn new(points: &'p [P], contours: &'p [E]) -> Self {
         PathEvents {
             points,
             contours: contours.iter(),
@@ -178,16 +216,16 @@ impl<'p> PathEvents<'p> {
     }
 }
 
-impl Iterator for PathEvents<'_> {
+impl<P: StoredPoint, E: StoredEnd> Iterator for PathEvents<'_, P, E> {
     type Item = PathEvent;
 
     #[inline(always)]
     fn next(&mut self) -> Option<PathEvent> {
         if let Some(&point) = self.rest.next() {
-            return Some(PathEvent::LineTo(point));
+            return Some(PathEvent::LineTo(point.xy()));
         }
         loop {
-            let end = *self.contours.next()? as usize;
+            let end = self.contours.next()?.index();
             let Some((contour, after)) =
                 end.checked_sub(self.start).and_then(|len| self.points.split_at_checked(len))
             else {
@@ -198,7 +236,7 @@ impl Iterator for PathEvents<'_> {
             self.start = end;
             if let Some((&first, rest)) = contour.split_first() {
                 self.rest = rest.iter();
-                return Some(PathEvent::MoveTo(first));
+                return Some(PathEvent::MoveTo(first.xy()));
             }
         }
     }

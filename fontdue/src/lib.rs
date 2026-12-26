@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+mod baked;
 #[cfg(feature = "cache")]
 mod cache;
 #[doc(hidden)]
@@ -28,9 +29,11 @@ mod platform;
 pub mod raster;
 pub mod store;
 mod table;
+mod text;
 mod transform;
 mod unicode;
 
+pub use crate::baked::{BakedFont, CharRun, GridEvents, GridGlyph, GridParts, GridPoints, Outlines};
 #[cfg(feature = "cache")]
 pub use crate::cache::Cached;
 pub use crate::font::*;
@@ -42,9 +45,9 @@ pub use crate::path::{
     Flatten, MAX_CURVE_SEGMENTS, PathCommand, Transform, TransformedMetrics, flatten, rasterize_path,
     rasterize_path_clipped,
 };
+pub use crate::text::PenOffsets;
 pub use crate::transform::{
-    PenOffsets, rasterize_source_transformed, rasterize_source_transformed_indexed, rasterize_transformed,
-    transformed_raster_capacity,
+    rasterize_source_transformed, rasterize_transformed, transformed_raster_capacity,
 };
 
 #[cfg(feature = "hashbrown")]

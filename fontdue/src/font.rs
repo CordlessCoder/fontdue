@@ -384,23 +384,8 @@ pub fn rasterize_source<S: PathSource + ?Sized>(
     rasterize_with(canvas, &source.info(glyph), scale, columns, |sink| sink.path(points))
 }
 
-/// `FontRepr::rasterize_indexed` over a source, generically, for fonts the macro backs with a
-/// store. `scale` is the font's `scale_factor(px)`.
-#[doc(hidden)]
-#[inline]
-pub fn rasterize_source_indexed<'r, S: PathSource + ?Sized>(
-    canvas: &'r mut Raster<'_>,
-    source: &S,
-    glyph: u16,
-    scale: f32,
-    columns: Columns,
-) -> (Metrics, crate::raster::BitmapIter<'r>) {
-    let metrics = rasterize_source(canvas, source, glyph, scale, columns);
-    (metrics, canvas.get_bitmap_iter())
-}
-
 #[inline(always)]
-fn rasterize_with(
+pub(crate) fn rasterize_with(
     canvas: &mut Raster<'_>,
     info: &OutlineInfo,
     scale: f32,
@@ -563,12 +548,8 @@ impl FontRepr for Font {
     }
 
     #[inline(always)]
-    fn horizontal_kern_indexed(&self, left: u16, right: u16, px: f32) -> Option<f32> {
-        let scale = self.scale_factor(px);
-        let map = self.horizontal_kern.as_ref()?;
-        let key = u32::from(left) << 16 | u32::from(right);
-        let value = map.get(&key)?;
-        Some((*value as f32) * scale)
+    fn kerning(&self, left: u16, right: u16) -> Option<i16> {
+        self.horizontal_kern.as_ref()?.get(&(u32::from(left) << 16 | u32::from(right))).copied()
     }
 
     #[inline(always)]

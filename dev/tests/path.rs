@@ -313,3 +313,17 @@ fn clipped_fills_stay_in_bounds() {
         assert_eq!(canvas.get_bitmap_iter().count(), w * h);
     }
 }
+
+/// Rounding adds up over a line's crossings. On this one it once put the last row crossing two
+/// columns early, and the walk went on below the raster.
+#[test]
+fn long_shallow_lines_stay_in_bounds() {
+    const CELLS: usize = 8375 * 2 + 3;
+    let mut store = vec![0.0; CELLS + 8375];
+    let mut canvas = Raster::from_slice(&mut store[..CELLS], 0, 0).unwrap();
+    let path = [MoveTo([0.073, 0.0]), LineTo([8374.015, 2.0]), LineTo([8374.015, 0.0])];
+    let m = rasterize_path(&mut canvas, path, Transform::IDENTITY, (0.0, 0.0));
+    assert_eq!((m.width, m.height), (8375, 2));
+    let outside = store[CELLS..].iter().filter(|&&cell| cell != 0.0).count();
+    assert_eq!(outside, 0, "cells written past the raster");
+}

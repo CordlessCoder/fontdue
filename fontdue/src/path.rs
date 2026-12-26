@@ -257,22 +257,34 @@ pub(crate) fn fill(
             if !start {
                 // SAFETY: `clamp` puts both points inside the raster, each coordinate zero or at
                 // least 2^-100.
-                unsafe { overflow.edge(previous, p) };
+                unsafe { overflow.line([previous.x, previous.y], [p.x, p.y]) };
             }
             previous = p;
         });
         last = previous;
     }
     let mut lines = Lines::of(canvas);
-    for k in first..count {
-        // SAFETY: the measuring pass wrote slot `k % RING` for every `k` in `first..count`.
-        let ([qx, qy], start) = unsafe { ring[k % RING].assume_init() };
-        let p = Point::new(clamp(qx - ox, w), clamp(qy - oy, h));
-        if !start {
-            // SAFETY: as in the overflow pass.
-            unsafe { lines.edge(last, p) };
-        }
-        last = p;
+    // One loop for each kind of raster: with the choice made per segment the crossing loop ran a
+    // register short.
+    macro_rules! draw_ring {
+        ($edge:expr) => {
+            for k in first..count {
+                // SAFETY: the measuring pass wrote slot `k % RING` for every `k` in `first..count`.
+                let ([qx, qy], start) = unsafe { ring[k % RING].assume_init() };
+                let p = Point::new(clamp(qx - ox, w), clamp(qy - oy, h));
+                if !start {
+                    $edge(last, p);
+                }
+                last = p;
+            }
+        };
+    }
+    if lines.long() {
+        // SAFETY: as in the overflow pass.
+        draw_ring!(|from: Point, to: Point| unsafe { lines.line([from.x, from.y], [to.x, to.y]) });
+    } else {
+        // SAFETY: as in the overflow pass, and the raster is not long.
+        draw_ring!(|from, to| unsafe { lines.edge(from, to) });
     }
     metrics
 }
@@ -366,13 +378,13 @@ fn at_most(n: usize) -> f32 {
 /// segment left of the raster covers the row as it would at `x = 0`, and one right of it covers
 /// none of it, as at `x = w`.
 fn clip(lines: &mut Lines<'_, '_>, mut p: (f32, f32), mut q: (f32, f32), w: f32, h: f32) {
-    let place = |(x, y): (f32, f32)| Point::new(clamp(x, w), clamp(y, h));
+    let place = |(x, y): (f32, f32)| [clamp(x, w), clamp(y, h)];
     // NaN fails this, and takes the general path.
     let inside = |(x, y): (f32, f32)| x >= 0.0 && x <= w && y >= 0.0 && y <= h;
     if inside(p) && inside(q) {
         // SAFETY: `clamp` puts both points inside the raster, each coordinate zero or at least
         // 2^-100, and `at_most` keeps `w` and `h` within its size.
-        unsafe { lines.edge(place(p), place(q)) };
+        unsafe { lines.line(place(p), place(q)) };
         return;
     }
     if (p.1 <= 0.0 && q.1 <= 0.0) || (p.1 >= h && q.1 >= h) {
@@ -407,7 +419,7 @@ fn clip(lines: &mut Lines<'_, '_>, mut p: (f32, f32), mut q: (f32, f32), w: f32,
         let to = place(point);
         // SAFETY: `clamp` puts both points inside the raster, each coordinate zero or at least
         // 2^-100, and `at_most` keeps `w` and `h` within its size.
-        unsafe { lines.edge(from, to) };
+        unsafe { lines.line(from, to) };
         from = to;
     }
 }

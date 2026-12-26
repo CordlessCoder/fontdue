@@ -166,6 +166,8 @@ fn index_of(value: f32) -> i32 {
 /// partial coverage at the edges.
 pub struct Lines<'s, 'b> {
     cells: Cells,
+    /// Whether the raster has room for a segment longer than `LONGEST`.
+    long: bool,
     _raster: PhantomData<&'s mut Raster<'b>>,
 }
 
@@ -185,6 +187,7 @@ impl<'s, 'b> Lines<'s, 'b> {
     #[inline(always)]
     pub(crate) fn of(raster: &'s mut Raster<'b>) -> Self {
         let w = raster.w as i32;
+        let long = raster.w + raster.h > LONGEST;
         #[cfg(debug_assertions)]
         let len = raster.w * raster.h + 3;
         let ptr = match &mut raster.a {
@@ -198,8 +201,15 @@ impl<'s, 'b> Lines<'s, 'b> {
                 #[cfg(debug_assertions)]
                 len,
             },
+            long,
             _raster: PhantomData,
         }
+    }
+
+    /// Whether segments have to go through [`line`](Lines::line) rather than `edge`.
+    #[inline(always)]
+    pub(crate) fn long(&self) -> bool {
+        self.long
     }
 
     /// Adds the segment from `from` to `to`, in pixels with y down.
@@ -212,10 +222,16 @@ impl<'s, 'b> Lines<'s, 'b> {
     /// reciprocals that steer it are only accurate for normal deltas.
     #[inline(always)]
     pub unsafe fn line(&mut self, from: [f32; 2], to: [f32; 2]) {
-        self.cells.edge(Point::new(from[0], from[1]), Point::new(to[0], to[1]));
+        let (from, to) = (Point::new(from[0], from[1]), Point::new(to[0], to[1]));
+        if self.long {
+            self.cells.careful(from, to);
+        } else {
+            self.cells.edge(from, to);
+        }
     }
 
-    /// [`line`](Lines::line) for points already in the walk's type.
+    /// [`line`](Lines::line) without its test for a long raster, which takes a register the
+    /// crossing loop needs. The caller makes it once, outside its loop: `long` must be false.
     #[inline(always)]
     pub(crate) unsafe fn edge(&mut self, from: Point, to: Point) {
         self.cells.edge(from, to);
@@ -229,8 +245,8 @@ pub(crate) struct Sink<'s, 'b> {
     place: Place,
     /// Where the next segment starts, placed.
     last: Point,
-    /// Whether segments need `placed`'s guards: set when the scale or an offset is too small for
-    /// the sources' coordinate rule to keep placed deltas normal.
+    /// Whether segments need `careful`: set for a long raster, and when the scale or an offset is
+    /// too small for the sources' coordinate rule to keep placed deltas normal.
     guard: bool,
     _raster: PhantomData<&'s mut Raster<'b>>,
 }
@@ -284,10 +300,11 @@ impl<'s, 'b> Sink<'s, 'b> {
                 offset_y,
             },
             last: Point::new(offset_x, offset_y),
-            guard: !(safe_scale(scale_x)
-                && safe_scale(scale_y)
-                && safe_offset(offset_x)
-                && safe_offset(offset_y)),
+            guard: lines.long
+                || !(safe_scale(scale_x)
+                    && safe_scale(scale_y)
+                    && safe_offset(offset_x)
+                    && safe_offset(offset_y)),
             _raster: PhantomData,
         }
     }
@@ -298,10 +315,17 @@ impl<'s, 'b> Sink<'s, 'b> {
         // Decided once, not per segment: with both edges in one loop body the crossing loop ran a
         // register short.
         if self.guard {
-            self.contours_with::<true>(points, contours)
+            self.contours_careful(points, contours)
         } else {
             self.contours_with::<false>(points, contours)
         }
+    }
+
+    /// Out of line, which keeps its registers out of the loop that draws nearly every glyph.
+    #[cold]
+    #[inline(never)]
+    fn contours_careful(&mut self, points: &[[f32; 2]], contours: &[u32]) {
+        self.contours_with::<true>(points, contours)
     }
 
     #[inline(always)]
@@ -373,7 +397,7 @@ impl Cells {
     #[inline(always)]
     fn edge_with<const GUARD: bool>(self, start: Point, end: Point) {
         if GUARD {
-            self.placed(start, end);
+            self.careful(start, end);
         } else {
             self.edge(start, end);
         }
@@ -388,6 +412,35 @@ impl Cells {
             return;
         }
         self.segment(start, end, end.x - start.x, end.y - start.y, start.x == end.x);
+    }
+
+    /// Draws a segment whose points are in raster space and inside it, whatever its length and
+    /// deltas. One longer than `LONGEST` is drawn as its halves; their shared point lies between
+    /// the ends, so inside the raster.
+    #[cold]
+    #[inline(never)]
+    fn careful(self, start: Point, end: Point) {
+        if start.y == end.y {
+            return;
+        }
+        if abs(end.x - start.x) + abs(end.y - start.y) > LONGEST as f32 {
+            let mid = Point::new(halve(start.x) + halve(end.x), halve(start.y) + halve(end.y));
+            self.careful(start, mid);
+            self.careful(mid, end);
+            return;
+        }
+        // From the corner of the segment's own box, so the coordinates are at most `LONGEST` too.
+        // Past 2^24 a float cannot hold every column, and the walk needs each one exactly.
+        let (x, y) = (index_of(start.x.min(end.x)), index_of(start.y.min(end.y)));
+        let corner = x + y * self.w;
+        let cells = Cells {
+            ptr: self.at(corner),
+            w: self.w,
+            #[cfg(debug_assertions)]
+            len: self.len - corner as usize,
+        };
+        let (x, y) = (x as f32, y as f32);
+        cells.placed(Point::new(start.x - x, start.y - y), Point::new(end.x - x, end.y - y));
     }
 
     /// Draws a segment whose points are in raster space and inside it, skipping it when it has
@@ -745,6 +798,20 @@ impl Cells {
         self.add(self.at(end_x + end_y * w), y_prev - y1, hx_prev + halve(x1) - end_x as f32);
     }
 }
+
+/// The longest segment the walk takes, as the sum of its extents in x and y, so that rounding
+/// cannot lead it out of the raster.
+///
+/// The walk makes a fixed number of crossings, each time the earlier of the next column's and the
+/// next row's. It leaves the segment's own rows and columns only by crossing an edge past the end
+/// of one axis while two or more crossings are left on the other. In units of the segment, the
+/// first of those two is due at least `1 / LONGEST` before the end, and the edge past it at the
+/// end or later, so the two computed times would have to be off by `1 / LONGEST` between them.
+/// Each time is a sum of equal steps. With `u = 2^-24` and `k` steps its relative error is at most
+/// `u * (k / 2 + 6)`: `k / 2 + 1` from the additions, the rest from the first term and the
+/// reciprocal. Both axes together make at most `LONGEST + 3` steps, so the errors add up to half of
+/// `1 / LONGEST`. They would reach it a little below 5800.
+const LONGEST: usize = 4096;
 
 /// The cells a segment starts and ends in along one axis, and the first cell edge it crosses,
 /// for a segment from `v0` to `v1` that runs toward lower coordinates when `back` is 1. A

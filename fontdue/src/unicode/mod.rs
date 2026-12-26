@@ -21,7 +21,6 @@ pub const LINEBREAK_SOFT: LinebreakData = LinebreakData::new(0b0000_0001);
 pub const LINEBREAK_HARD: LinebreakData = LinebreakData::new(0b0000_0010);
 
 impl LinebreakData {
-    const NONE: u8 = 0b0000_0000;
     const SOFT: u8 = 0b0000_0001;
     const HARD: u8 = 0b0000_0010;
 
@@ -46,10 +45,6 @@ impl LinebreakData {
 
     pub fn is_hard(&self) -> bool {
         self.bits == LinebreakData::HARD
-    }
-
-    pub fn is_soft(&self) -> bool {
-        self.bits == LinebreakData::SOFT
     }
 
     pub fn mask(&self, other: LinebreakData) -> LinebreakData {

@@ -874,13 +874,6 @@ fn fract_of(value: f32) -> f32 {
     value - index_of(value) as f32
 }
 
-/// `magnitude`, negated when `sign`'s sign bit is set, as `copysign` does for floats.
-#[inline(always)]
-fn with_sign_of(magnitude: i32, sign: f32) -> i32 {
-    let mask = (sign.to_bits() as i32) >> 31;
-    (magnitude ^ mask) - mask
-}
-
 /// Pixels taken at once.
 const BLOCK: usize = 4;
 

@@ -20,7 +20,7 @@ use rayon::prelude::*;
 
 /// Defines the bounds for a glyph's outline in subpixels. A glyph's outline is always contained in
 /// its bitmap.
-#[derive(Copy, Clone, PartialEq, Debug)]
+#[derive(Copy, Clone, PartialEq, Debug, Default)]
 pub struct OutlineBounds {
     /// Subpixel offset of the left-most edge of the glyph's outline.
     pub xmin: f32,
@@ -30,17 +30,6 @@ pub struct OutlineBounds {
     pub width: f32,
     /// The height of the outline in subpixels.
     pub height: f32,
-}
-
-impl Default for OutlineBounds {
-    fn default() -> Self {
-        Self {
-            xmin: 0.0,
-            ymin: 0.0,
-            width: 0.0,
-            height: 0.0,
-        }
-    }
 }
 
 impl OutlineBounds {
@@ -57,7 +46,7 @@ impl OutlineBounds {
 }
 
 /// Encapsulates all layout information associated with a glyph for a fixed scale.
-#[derive(Copy, Clone, PartialEq, Debug)]
+#[derive(Copy, Clone, PartialEq, Debug, Default)]
 pub struct Metrics {
     /// Whole pixel offset of the left-most edge of the bitmap. This may be negative to reflect the
     /// glyph is positioned to the left of the origin.
@@ -76,20 +65,6 @@ pub struct Metrics {
     /// The bounding box that contains the glyph's outline at the offsets specified by the font.
     /// This is always a smaller box than the bitmap bounds.
     pub bounds: OutlineBounds,
-}
-
-impl Default for Metrics {
-    fn default() -> Self {
-        Metrics {
-            xmin: 0,
-            ymin: 0,
-            width: 0,
-            height: 0,
-            advance_width: 0.0,
-            advance_height: 0.0,
-            bounds: OutlineBounds::default(),
-        }
-    }
 }
 
 /// Metrics associated with line positioning.
@@ -136,7 +111,7 @@ impl LineMetrics {
 }
 
 /// Stores compiled geometry and metric information.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 #[doc(hidden)]
 pub struct Glyph {
     /// Points in bounds-local units, y down, in contour order. Each contour ends on its first
@@ -168,18 +143,6 @@ impl Glyph {
 
     pub fn advance_height(&self) -> f32 {
         self.advance_height
-    }
-}
-
-impl Default for Glyph {
-    fn default() -> Self {
-        Glyph {
-            points: Vec::new(),
-            contours: Vec::new(),
-            advance_width: 0.0,
-            advance_height: 0.0,
-            bounds: OutlineBounds::default(),
-        }
     }
 }
 

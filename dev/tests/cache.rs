@@ -182,12 +182,9 @@ fn pinned_glyphs_are_not_evicted() {
     assert_eq!(decodes(), 2);
     let (mut a, mut b) = (Raster::empty(), Raster::empty());
     let x = eager.lookup_glyph_index('x');
-    let mut first = true;
-    fontdue::OutlineSource::visit(&cached, eager.lookup_glyph_index('l'), &mut |_| {
-        if std::mem::take(&mut first) {
-            // 'l' is pinned, and 'x' can only fit by evicting it.
-            assert_eq!(render(&cached, &mut b, x), render(&eager, &mut a, x));
-        }
+    cached.with_glyph_at_index(eager.lookup_glyph_index('l'), &mut |_| {
+        // 'l' is pinned, and 'x' can only fit by evicting it.
+        assert_eq!(render(&cached, &mut b, x), render(&eager, &mut a, x));
     });
     let after_x = decodes();
     assert!(after_x > 2, "'x' was decoded");

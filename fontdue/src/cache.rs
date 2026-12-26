@@ -2,7 +2,7 @@
 
 use crate::font::LineMetrics;
 use crate::fontrepr::with_glyph;
-use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathGlyph};
+use crate::outline::{GlyphRef, OutlineInfo, PathEvent, PathGlyph};
 use crate::{FontRepr, OutlineBounds};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -342,18 +342,6 @@ impl<F: FontRepr> Drop for Pin<'_, '_, F> {
     }
 }
 
-// SAFETY: every glyph is a copy of one the wrapped font returned, points and info together, and the
-// same glyph has the same info whether it comes from the arena or is decoded again.
-unsafe impl<F: FontRepr> OutlineSource for Cached<'_, F> {
-    fn info(&self, glyph: u16) -> OutlineInfo {
-        self.with_entry(glyph, |g| g.info())
-    }
-
-    fn visit(&self, glyph: u16, f: &mut dyn FnMut(PathEvent)) {
-        self.with_entry(glyph, |g| g.visit(f))
-    }
-}
-
 impl<F: FontRepr> FontRepr for Cached<'_, F> {
     fn name(&self) -> Option<&str> {
         self.font.name()
@@ -391,8 +379,9 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
         self.font.glyph_count()
     }
 
+    /// The wrapped font's own glyph: a glyph lent out for longer than a call cannot be pinned.
     fn get_glyph_at_index(&self, index: u16) -> GlyphRef<'_> {
-        GlyphRef::from_source(self, index)
+        self.font.get_glyph_at_index(index)
     }
 
     fn with_glyph_at_index(&self, index: u16, f: &mut dyn FnMut(&GlyphRef<'_>)) {

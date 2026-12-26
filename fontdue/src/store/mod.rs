@@ -6,18 +6,14 @@
 //! The unit is a power of two, so a consumer folds it into its draw scale exactly. It holds no
 //! buffer: each point is decoded from flash as it is requested.
 //!
-//! # Format (version 5)
+//! # Format (version 6)
 //!
 //! A store is 32-bit words. Fields packed into one are written from its low bits up.
 //!
 //! ```text
 //! word   version | grid_shift << 8 | id_bits << 16 | xy_bits << 24
 //! word   glyph_count | pool_count << 16
-//! step model:
-//!   word               n, the number of symbols
-//!   8 words            codes of each length 0..=15, as u16 pairs, low half first
-//!   ceil(n / 2) words  per symbol in canonical order, u16: `StepTable::bits`
-//!   3 * 2^FAST_BITS    lookahead table, three words per entry: see `StepTable`
+//! 3 * 2^FAST_BITS      the step model, a lookahead table of three words an entry: see `StepTable`
 //!     words
 //! pool_count words     bit offset of each pool entry in the stream | its step count << 21
 //! glyph_count x 5      bit offset of the glyph's record | its placement count << 24; f32 xmin
@@ -40,24 +36,18 @@
 #[doc(hidden)]
 pub mod encode;
 
-const MAX_CODE_LEN: usize = 15;
-/// Bit lengths run from 0 to `MAX_BITS`.
-const MAX_SYMBOLS: usize = MAX_BITS as usize + 1;
 /// The most bits the size of a dx or dy may have.
 const MAX_BITS: u32 = 24;
-const VERSION: u8 = 5;
-/// Bits of lookahead in the step table.
+const VERSION: u8 = 6;
+/// Bits of lookahead in the step table, and the longest code of a step.
 const FAST_BITS: u32 = 8;
-const FAST_SIZE: usize = 1 << FAST_BITS;
 /// The stream ends in this many zero words, so the second word of any read stays inside it.
 const PADDING_WORDS: usize = 2;
 const GLYPH_WORDS: usize = 5;
-const STEP_ENTRY_WORDS: usize = 3;
-/// Set in a step entry's third word when the step needs `slow_step`: a code longer than
-/// `FAST_BITS`, or a step whose code and raw bits do not fit one 32-bit peek.
+/// Set in the third word of a step entry that needs `slow_step`.
 const STEP_SLOW: u32 = 1 << 31;
 /// The step symbol whose values follow as raw fields.
-const STEP_ESCAPE: u16 = 0xffff;
+const STEP_ESCAPE: u32 = 0xffff;
 /// Width of an escaped value.
 const ESCAPE_BITS: u32 = MAX_BITS + 1;
 
@@ -85,43 +75,41 @@ pub enum Error {
     Corrupt,
 }
 
-/// The step model's tables. Each lookahead entry is three words, chosen so a step decodes from one
-/// peek `w` with shifts whose amounts come straight from the entry:
+/// The step model, looked up by the next `FAST_BITS` bits of the stream. The words are chosen so a
+/// step decodes from one peek `w` with shifts whose amounts come straight from its entry
+/// `[e_dx, e_dy, c]`:
 ///
-/// - `e[v]` for v in dx, dy: `base << 5 | m`. The value is `((w << off) >> (32 - m)) + base`,
-///   zero raw bits when `m` is 0.
-/// - `c`: `len | (len + m_dx) << 8 | (len + m_dx + m_dy) << 16`, the offsets of dx's and dy's
-///   raw bits and the whole step's length, so `c >> 16` is the length; or [`STEP_SLOW`].
+/// - `e_v` is `base << 5 | m`. The value is `((w << off) >> (32 - m)) + base`, zero raw bits when
+///   `m` is 0.
+/// - `c` is `len | (len + m_dx) << 8 | (len + m_dx + m_dy) << 16`, the offsets of dx's and dy's
+///   raw bits and the whole step's length, so `c >> 16` is the length.
 ///
-/// `parse` checks every fast entry: `1 <= len <= FAST_BITS`, `len + m_dx <= 31`, a length of at
-/// most 32, and `m < MAX_BITS`.
-#[derive(Clone, Copy)]
-struct StepTable<'a> {
-    counts: [u16; MAX_CODE_LEN + 1],
-    /// Each symbol in canonical order: dx's bit length, then its sign at bit 5, then dy's the same
-    /// way from bit 8; or [`STEP_ESCAPE`].
-    bits: &'a [u16],
-    fast: &'a [u32],
+/// An escape, and a step whose code and raw bits do not fit one peek, has `c` hold
+/// `STEP_SLOW | len << 16 | symbol` instead. A symbol is dx's bit length, its sign at bit 5, then
+/// dy's the same way from bit 8, or `STEP_ESCAPE`.
+type StepTable = [[u32; 3]; 1 << FAST_BITS];
+
+/// Whether `step` and `slow_step` keep every shift in range on this entry.
+fn valid_entry(&[ex, ey, c]: &[u32; 3]) -> bool {
+    if c & STEP_SLOW != 0 {
+        let half = |h: u32| h & 0xc0 == 0 && h & 31 <= MAX_BITS;
+        let (symbol, len) = slow_code(c);
+        return len <= FAST_BITS && (symbol == STEP_ESCAPE || half(symbol & 0xff) && half(symbol >> 8));
+    }
+    let (len, oy, total) = (c & 0xff, (c >> 8) & 0xff, c >> 16);
+    let (mx, my) = (ex & 31, ey & 31);
+    mx < MAX_BITS
+        && my < MAX_BITS
+        && (1..=FAST_BITS).contains(&len)
+        && oy == len + mx
+        && oy <= 31
+        && total == oy + my
+        && total <= 32
 }
 
-impl StepTable<'_> {
-    /// The step's symbol index and code length at the top of `w`, walked a bit at a time.
-    fn walk(&self, w: u32) -> (u32, u32) {
-        let mut code: i32 = 0;
-        let mut first: i32 = 0;
-        let mut index: i32 = 0;
-        for len in 1..=MAX_CODE_LEN as u32 {
-            code |= ((w >> (32 - len)) & 1) as i32;
-            let count = self.counts[len as usize] as i32;
-            if code - first < count {
-                return (self.bits[(index + code - first) as usize] as u32, len);
-            }
-            index += count;
-            first = (first + count) << 1;
-            code <<= 1;
-        }
-        (0, MAX_CODE_LEN as u32)
-    }
+/// The symbol of a slow entry's third word, and its code's length.
+fn slow_code(c: u32) -> (u32, u32) {
+    (c & 0xffff, (c & !STEP_SLOW) >> 16)
 }
 
 /// How the decoder reads the stream. [`Checked`] bounds-checks every read and records one that
@@ -228,34 +216,34 @@ fn peek<M: Mode>(mode: &M, words: &[u32], pos: u32) -> u32 {
 /// A step whose entry is marked slow. Out of line so the hot loop keeps its registers.
 #[inline(never)]
 #[cold]
-fn slow_step<M: Mode>(mode: &M, words: &[u32], pos: u32, t: &StepTable<'_>) -> (i32, i32, u32) {
-    let (sym, len) = t.walk(peek(mode, words, pos));
+fn slow_step<M: Mode>(mode: &M, words: &[u32], pos: u32, c: u32) -> (i32, i32, u32) {
+    let (symbol, len) = slow_code(c);
     let pos = pos.wrapping_add(len);
-    if sym == STEP_ESCAPE as u32 {
+    if symbol == STEP_ESCAPE {
         let field = |pos: u32| (peek(mode, words, pos) as i32) >> (32 - ESCAPE_BITS);
         let dx = field(pos);
         let pos = pos.wrapping_add(ESCAPE_BITS);
         return (dx, field(pos), pos.wrapping_add(ESCAPE_BITS));
     }
     // `parse` bounds both bit lengths by `MAX_BITS`, so the shifts are below 32.
-    let value = |pos: u32, sym: u32| {
-        let (b, m) = (sym & 31, (sym & 31).saturating_sub(1));
-        (((peek(mode, words, pos) >> 1) >> (31 - m)) as i32 + step_base(b, sym & 32 != 0), m)
+    let value = |pos: u32, half: u32| {
+        let (b, m) = (half & 31, (half & 31).saturating_sub(1));
+        (((peek(mode, words, pos) >> 1) >> (31 - m)) as i32 + step_base(b, half & 32 != 0), m)
     };
-    let (dx, mx) = value(pos, sym & 0xff);
+    let (dx, mx) = value(pos, symbol & 0xff);
     let pos = pos.wrapping_add(mx);
-    let (dy, my) = value(pos, sym >> 8);
+    let (dy, my) = value(pos, symbol >> 8);
     (dx, dy, pos.wrapping_add(my))
 }
 
 /// One step's dx and dy, and the position after it.
 #[inline(always)]
-fn step<M: Mode>(mode: &M, words: &[u32], pos: u32, t: &StepTable<'_>) -> (i32, i32, u32) {
+fn step<M: Mode>(mode: &M, words: &[u32], pos: u32, table: &StepTable) -> (i32, i32, u32) {
     #[cfg(target_arch = "xtensa")]
     if M::TRUSTED {
         let (dx, dy, c): (i32, i32, u32);
         // SAFETY: the same reads as `peek` and the same entry as below; `Trusted` makes the
-        // word reads sound, and the index is 8 bits into a table of `FAST_SIZE` entries. `ssl`
+        // word reads sound, and the index is 8 bits into a table of 2^8 entries. `ssl`
         // reads the low five bits of its operand, which is what the entry layout relies on, and
         // `ssl` of 0 makes `srl` shift by 32, to zero.
         unsafe {
@@ -287,7 +275,7 @@ fn step<M: Mode>(mode: &M, words: &[u32], pos: u32, t: &StepTable<'_>) -> (i32, 
                 "add   {dy}, {dy}, {t}",
                 pos = in(reg) pos,
                 words = in(reg) words.as_ptr(),
-                fast = in(reg) t.fast.as_ptr(),
+                fast = in(reg) table.as_ptr(),
                 k = out(reg) _,
                 t = out(reg) _,
                 w = out(reg) _,
@@ -299,18 +287,14 @@ fn step<M: Mode>(mode: &M, words: &[u32], pos: u32, t: &StepTable<'_>) -> (i32, 
             );
         }
         if c & STEP_SLOW != 0 {
-            return slow_step(mode, words, pos, t);
+            return slow_step(mode, words, pos, c);
         }
         return (dx, dy, pos.wrapping_add(c >> 16));
     }
     let w = peek(mode, words, pos);
-    // SAFETY: `fast` has `STEP_ENTRY_WORDS * FAST_SIZE` entries, checked by `parse`, and the
-    // index is the top `FAST_BITS` bits of `w`.
-    let e = unsafe { t.fast.as_ptr().add(STEP_ENTRY_WORDS * (w >> (32 - FAST_BITS)) as usize) };
-    // SAFETY: `e` starts one of those entries, each `STEP_ENTRY_WORDS` (3) words long.
-    let (ex, ey, c) = unsafe { (*e, *e.add(1), *e.add(2)) };
+    let [ex, ey, c] = table[(w >> (32 - FAST_BITS)) as usize];
     if c & STEP_SLOW != 0 {
-        return slow_step(mode, words, pos, t);
+        return slow_step(mode, words, pos, c);
     }
     // SAFETY: `parse` checked the entry: both offsets are below 32, and `e & 31` is below
     // `MAX_BITS`.
@@ -321,34 +305,18 @@ fn step<M: Mode>(mode: &M, words: &[u32], pos: u32, t: &StepTable<'_>) -> (i32, 
 }
 
 /// A parsed store. Everything is read in place from its words; parsing only checks it and records
-/// where each part starts.
+/// where each part starts. The macro checks a store with [`Store::new`] at compile time and emits
+/// its parts as statics, so the device neither parses nor walks it.
 #[derive(Clone, Copy)]
-pub struct Store<'a> {
-    grid: f32,
-    id_bits: u32,
-    xy_bits: u32,
-    glyph_count: u16,
-    pool_count: u16,
-    steps: StepTable<'a>,
-    pool_offsets: &'a [u32],
-    glyphs: &'a [u32],
-    words: &'a [u32],
-}
+pub struct Store<'a>(Parts<'a>);
 
-/// A store's tables, as [`Store::parts`] returns them and [`Store::from_parts`] takes them. The
-/// macro checks a store with [`Store::new`] at compile time and emits these as statics, so the
-/// device neither parses nor walks it.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct Parts<'a> {
     pub grid: f32,
     pub id_bits: u32,
     pub xy_bits: u32,
-    pub glyph_count: u16,
-    pub pool_count: u16,
-    pub step_counts: [u16; MAX_CODE_LEN + 1],
-    pub step_bits: &'a [u16],
-    pub step_fast: &'a [u32],
+    pub steps: &'a StepTable,
     pub pool_offsets: &'a [u32],
     pub glyphs: &'a [u32],
     pub words: &'a [u32],
@@ -371,7 +339,7 @@ impl<'a> Store<'a> {
     /// the whole font.
     pub fn new(data: &'a [u32]) -> Result<Self, Error> {
         let store = Self::parse(data)?;
-        for g in 0..store.glyph_count {
+        for g in 0..store.glyph_count() {
             let mut decoder = store.decoder(Checked(core::cell::Cell::new(false)), g);
             while decoder.next().is_some() {}
             if decoder.mode.failed() {
@@ -383,19 +351,7 @@ impl<'a> Store<'a> {
 
     #[doc(hidden)]
     pub fn parts(&self) -> Parts<'a> {
-        Parts {
-            grid: self.grid,
-            id_bits: self.id_bits,
-            xy_bits: self.xy_bits,
-            glyph_count: self.glyph_count,
-            pool_count: self.pool_count,
-            step_counts: self.steps.counts,
-            step_bits: self.steps.bits,
-            step_fast: self.steps.fast,
-            pool_offsets: self.pool_offsets,
-            glyphs: self.glyphs,
-            words: self.words,
-        }
+        self.0
     }
 
     /// A store from its parts, with no checks at all.
@@ -406,21 +362,7 @@ impl<'a> Store<'a> {
     /// [`new`](Store::new) accepted, slice contents included. That is what the macro emits.
     #[doc(hidden)]
     pub const unsafe fn from_parts(parts: Parts<'a>) -> Self {
-        Store {
-            grid: parts.grid,
-            id_bits: parts.id_bits,
-            xy_bits: parts.xy_bits,
-            glyph_count: parts.glyph_count,
-            pool_count: parts.pool_count,
-            steps: StepTable {
-                counts: parts.step_counts,
-                bits: parts.step_bits,
-                fast: parts.step_fast,
-            },
-            pool_offsets: parts.pool_offsets,
-            glyphs: parts.glyphs,
-            words: parts.words,
-        }
+        Store(parts)
     }
 
     fn parse(mut data: &'a [u32]) -> Result<Self, Error> {
@@ -433,55 +375,12 @@ impl<'a> Store<'a> {
         if !(1..=16).contains(&id_bits) || !(1..=16).contains(&xy_bits) || grid_shift > 16 {
             return Err(Error::BadModel);
         }
-        let glyph_count = head[1] as u16;
-        let pool_count = (head[1] >> 16) as u16;
-
-        let mut steps = StepTable {
-            counts: [0; MAX_CODE_LEN + 1],
-            bits: &[],
-            fast: &[],
-        };
-        let n = take(&mut data, 1)?[0] as usize;
-        if n == 0 || n > MAX_SYMBOLS * MAX_SYMBOLS {
+        let (glyph_count, pool_count) = (head[1] & 0xffff, head[1] >> 16);
+        let entries = take(&mut data, 3 << FAST_BITS)?.as_chunks().0;
+        let steps: &StepTable = entries.try_into().map_err(|_| Error::Truncated)?;
+        if !steps.iter().all(valid_entry) {
             return Err(Error::BadModel);
         }
-        let counts = take(&mut data, 8)?;
-        for (i, c) in steps.counts.iter_mut().enumerate() {
-            *c = (counts[i / 2] >> (16 * (i % 2))) as u16;
-        }
-        if steps.counts[0] != 0 || steps.counts.iter().map(|&c| c as usize).sum::<usize>() != n {
-            return Err(Error::BadModel);
-        }
-        let bits = take(&mut data, n.div_ceil(2))?;
-        // SAFETY: u16 has no invalid bit patterns and u32 alignment covers u16's.
-        let (_, bits, _) = unsafe { bits.align_to::<u16>() };
-        steps.bits = &bits[..n];
-        if steps.bits.iter().any(|&b| {
-            b != STEP_ESCAPE
-                && (b & 0xc0c0 != 0 || (b & 31) as u32 > MAX_BITS || ((b >> 8) & 31) as u32 > MAX_BITS)
-        }) {
-            return Err(Error::BadModel);
-        }
-        let fast = take(&mut data, STEP_ENTRY_WORDS * FAST_SIZE)?;
-        let entry_ok = |e: &[u32]| {
-            let c = e[2];
-            if c == STEP_SLOW {
-                return true;
-            }
-            let (len, oy, total) = (c & 0xff, (c >> 8) & 0xff, c >> 16);
-            let (mx, my) = (e[0] & 31, e[1] & 31);
-            mx < MAX_BITS
-                && my < MAX_BITS
-                && (1..=FAST_BITS).contains(&len)
-                && oy == len + mx
-                && oy <= 31
-                && total == oy + my
-                && total <= 32
-        };
-        if !fast.chunks(STEP_ENTRY_WORDS).all(entry_ok) {
-            return Err(Error::BadModel);
-        }
-        steps.fast = fast;
         let pool_offsets = take(&mut data, pool_count as usize)?;
         let glyphs = take(&mut data, GLYPH_WORDS * glyph_count as usize)?;
         let finite = |g: &[u32]| [g[1], g[2], g[4]].iter().all(|&w| f32::from_bits(w).is_finite());
@@ -490,33 +389,31 @@ impl<'a> Store<'a> {
         }
         let stream_words = take(&mut data, 1)?[0] as usize;
         let words = take(&mut data, stream_words)?;
-        Ok(Store {
+        Ok(Store(Parts {
             grid: 1.0 / (1u32 << grid_shift) as f32,
             id_bits,
             xy_bits,
-            glyph_count,
-            pool_count,
             steps,
             pool_offsets,
             glyphs,
             words,
-        })
+        }))
     }
 
     /// The size of one decoded coordinate step in font units, a power of two.
     pub fn unit(&self) -> f32 {
-        self.grid
+        self.0.grid
     }
 
     pub fn glyph_count(&self) -> u16 {
-        self.glyph_count
+        (self.0.glyphs.len() / GLYPH_WORDS) as u16
     }
 
     /// The glyph's record words after the stream offset, or zeros for an index past the end.
     #[inline(always)]
     fn record(&self, glyph: u16) -> [u32; GLYPH_WORDS - 1] {
         let at = GLYPH_WORDS * glyph as usize;
-        let w = |i: usize| self.glyphs.get(at + 1 + i).copied().unwrap_or(0);
+        let w = |i: usize| self.0.glyphs.get(at + 1 + i).copied().unwrap_or(0);
         [w(0), w(1), w(2), w(3)]
     }
 
@@ -544,9 +441,9 @@ impl<'a> Store<'a> {
 
     #[inline(always)]
     fn decoder<M: Mode>(&self, mode: M, glyph: u16) -> Decoder<'_, 'a, M> {
-        let (placements, record) = match self.glyphs.get(GLYPH_WORDS * glyph as usize) {
-            Some(&w) if glyph < self.glyph_count => (w >> GLYPH_SHIFT, w & ((1 << GLYPH_SHIFT) - 1)),
-            _ => (0, 0),
+        let (placements, record) = match self.0.glyphs.get(GLYPH_WORDS * glyph as usize) {
+            Some(&w) => (w >> GLYPH_SHIFT, w & ((1 << GLYPH_SHIFT) - 1)),
+            None => (0, 0),
         };
         // Read only by the checked walk.
         let size = if M::TRUSTED {
@@ -555,7 +452,7 @@ impl<'a> Store<'a> {
             self.record(glyph)[2]
         };
         Decoder {
-            store: self,
+            store: &self.0,
             mode,
             width: size & 0xffff,
             height: size >> 16,
@@ -578,7 +475,7 @@ unsafe impl crate::OutlineSource for Store<'_> {
     fn info(&self, glyph: u16) -> crate::OutlineInfo {
         crate::OutlineInfo {
             bounds: self.grid_bounds(glyph),
-            unit: self.grid,
+            unit: self.0.grid,
             advance_width: self.advance_width(glyph),
             advance_height: 0.0,
         }
@@ -618,7 +515,7 @@ impl Iterator for Points<'_, '_> {
 
 /// Two bit positions and the current point in grid units.
 struct Decoder<'s, 'a, M> {
-    store: &'s Store<'a>,
+    store: &'s Parts<'a>,
     mode: M,
     /// The glyph's size in grid units, which the checked walk holds every point to.
     width: u32,
@@ -638,7 +535,7 @@ impl<M: Mode> Decoder<'_, '_, M> {
         let words = s.words;
         if self.steps > 0 {
             self.steps -= 1;
-            let (dx, dy, p) = step(&self.mode, words, self.shape, &s.steps);
+            let (dx, dy, p) = step(&self.mode, words, self.shape, s.steps);
             self.shape = p;
             self.x = self.x.wrapping_add(dx);
             self.y = self.y.wrapping_add(dy);
@@ -662,7 +559,6 @@ impl<M: Mode> Decoder<'_, '_, M> {
                 wy.unchecked_shr(32 - s.xy_bits),
             )
         };
-        self.mode.require(id < s.pool_count as usize);
         self.record = self.record.wrapping_add(s.id_bits + 2 * s.xy_bits);
         (self.x, self.y) = (px as i32, py as i32);
         if !M::TRUSTED {

@@ -468,14 +468,12 @@ fn stored(glyphs: &[&Glyph], grid: u32) -> Outlines {
         Store::new(&words).unwrap_or_else(|e| panic!("the encoded store failed its own check: {e:?}"));
     let p = store.parts();
     let tables = [
-        table("STEP_BITS", quote! { u16 }, p.step_bits),
-        table("STEP_FAST", quote! { u32 }, p.step_fast),
+        table("STEPS", quote! { [u32; 3] }, p.steps.iter().map(|[x, y, c]| quote! { [#x, #y, #c] })),
         table("POOL_OFFSETS", quote! { u32 }, p.pool_offsets),
         table("GLYPHS", quote! { u32 }, p.glyphs),
         table("WORDS", quote! { u32 }, p.words),
     ];
-    let (grid, id_bits, xy_bits, glyph_count, pool_count, counts) =
-        (p.grid, p.id_bits, p.xy_bits, p.glyph_count, p.pool_count, p.step_counts);
+    let (grid, id_bits, xy_bits) = (p.grid, p.id_bits, p.xy_bits);
     let value = quote! {
         // SAFETY: these parts come from a store the macro built and checked with `Store::new`.
         unsafe {
@@ -483,11 +481,7 @@ fn stored(glyphs: &[&Glyph], grid: u32) -> Outlines {
                 grid: #grid,
                 id_bits: #id_bits,
                 xy_bits: #xy_bits,
-                glyph_count: #glyph_count,
-                pool_count: #pool_count,
-                step_counts: [#(#counts),*],
-                step_bits: &STEP_BITS,
-                step_fast: &STEP_FAST,
+                steps: &STEPS,
                 pool_offsets: &POOL_OFFSETS,
                 glyphs: &GLYPHS,
                 words: &WORDS,

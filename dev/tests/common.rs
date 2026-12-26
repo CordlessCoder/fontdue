@@ -431,6 +431,20 @@ fn encoded_roboto() -> Vec<u32> {
     encode::encode(&inputs, 4)
 }
 
+/// A glyph of one contour, in sixteenths of a font unit.
+fn one_contour(chain: Vec<(i32, i32)>, width: u16, height: u16) -> fontdue::store::encode::GlyphInput {
+    fontdue::store::encode::GlyphInput {
+        chains: vec![chain],
+        bounds: fontdue::OutlineBounds {
+            xmin: 0.0,
+            ymin: 0.0,
+            width: f32::from(width) / 16.0,
+            height: f32::from(height) / 16.0,
+        },
+        advance_width: 0.0,
+    }
+}
+
 fn store_check(words: &[u32]) -> Option<fontdue::store::Error> {
     fontdue::store::Store::new(words).err()
 }
@@ -461,7 +475,7 @@ fn store_points_lie_inside_bounds() {
 /// malformed table, which every constructor checks.
 #[test]
 fn corrupt_stores_are_rejected() {
-    use fontdue::store::{Error, Store};
+    use fontdue::store::{encode, Error, Store};
     let words = encoded_roboto();
     assert_eq!(store_check(&words), None, "the unmodified store must parse");
     let store = Store::new(&words).unwrap();
@@ -497,9 +511,71 @@ fn corrupt_stores_are_rejected() {
         assert_eq!(store_check(&far), Some(Error::Corrupt), "word {field} of a glyph");
     }
 
-    let mut empty_model = words.clone();
-    empty_model[2] = 0;
-    assert_eq!(store_check(&empty_model), Some(Error::BadModel));
+    // The step table's first entry, after two words: a code of no length, then slow entries whose code
+    // is longer than the lookahead and whose dx is wider than the format has.
+    for bad in [0, 1 << 31 | 9 << 16, 1 << 31 | 8 << 16 | 25] {
+        let mut model = words.clone();
+        model[2..5].copy_from_slice(&[0, 0, bad]);
+        assert_eq!(store_check(&model), Some(Error::BadModel), "{bad:#x}");
+    }
+
+    // Each check of the walk alone. The words after the step table are the pool's one entry and the
+    // glyph's record. Its one step is of zeros, which is what a read outside the stream gives.
+    let still = encode::encode(&[one_contour(vec![(0, 0), (0, 0)], 0, 0)], 4);
+    let pool = 2 + 3 * 256;
+    assert_eq!(store_check(&still), None);
+    let mut outside = still.clone();
+    outside[pool] |= 1 << 20;
+    assert_eq!(store_check(&outside), Some(Error::Corrupt));
+    // The contour starts inside the narrower bounds and leaves them.
+    let mut narrow = encode::encode(&[one_contour(vec![(0, 0), (5, 7), (0, 0)], 5, 7)], 4);
+    assert_eq!(store_check(&narrow), None);
+    narrow[pool + 1 + 3] = 4 | 7 << 16;
+    assert_eq!(store_check(&narrow), Some(Error::Corrupt));
+}
+
+/// A store decodes to the points it was given, by each way a step is coded: whole in the lookahead
+/// table, by a symbol there with the values after it, and by the escape.
+#[test]
+fn a_store_decodes_to_the_points_it_encodes() {
+    use fontdue::{store::encode, store::Store, PathEvent};
+    let round_trip = |glyphs: &[encode::GlyphInput]| {
+        let words = encode::encode(glyphs, 4);
+        let store = Store::new(&words).unwrap();
+        for (g, glyph) in glyphs.iter().enumerate() {
+            let mut chains: Vec<Vec<(i32, i32)>> = Vec::new();
+            for event in store.points(g as u16) {
+                match event {
+                    PathEvent::MoveTo([x, y]) => chains.push(vec![(x as i32, y as i32)]),
+                    PathEvent::LineTo([x, y]) => chains.last_mut().unwrap().push((x as i32, y as i32)),
+                }
+            }
+            assert_eq!(chains, glyph.chains, "glyph {g}");
+        }
+        store.parts().steps.map(|[_, _, c]| c)
+    };
+    let slow = |c: &u32| c >> 31 == 1;
+    let escape = |c: &u32| slow(c) && c & 0xffff == 0xffff;
+
+    // More kinds of step than the table has room for.
+    let size = |i: i32| {
+        if i < 10 {
+            1 << i
+        } else {
+            -(1 << (i - 10))
+        }
+    };
+    let steps = (0..400).map(|i| (size(i / 20), size(i % 20)));
+    let spokes = steps.flat_map(|(dx, dy)| [(600 + dx, 600 + dy), (600, 600)]);
+    let table = round_trip(&[one_contour([(600, 600)].into_iter().chain(spokes).collect(), 1200, 1200)]);
+    assert!(table.iter().any(escape) && !table.iter().all(slow));
+
+    // Steps of 16 bits each way, up and down, are too long for one read when their codes are three bits,
+    // which the common small steps make them.
+    let small = (0..8).map(|i| (i, i));
+    let chain = small.chain([(65535, 40000), (7, 7), (3, 65535), (3, 7), (0, 0)]).collect();
+    let table = round_trip(&[one_contour(chain, 65535, 65535)]);
+    assert!(table.iter().any(|c| slow(c) && !escape(c)));
 }
 
 /// A transformed draw gives horizontal edges vertical extent, so every source has to keep them:

@@ -1,8 +1,8 @@
 //! Encoder for the format described in the parent module. The macro runs it at compile time.
 
 use super::{
-    FAST_BITS, GLYPH_SHIFT, MAX_BITS, MAX_CODE_LEN, PADDING_WORDS, POOL_SHIFT, STEP_ESCAPE, STEP_SLOW,
-    VERSION,
+    ESCAPE_BITS, FAST_BITS, GLYPH_SHIFT, MAX_BITS, PADDING_WORDS, POOL_SHIFT, STEP_ESCAPE, STEP_SLOW,
+    VERSION, step_base,
 };
 use crate::{Glyph, HashMap, OutlineBounds};
 use alloc::collections::BinaryHeap;
@@ -18,67 +18,31 @@ pub struct GlyphInput {
     pub advance_width: f32,
 }
 
-use super::{ESCAPE_BITS, step_base};
-
 /// A step value's half of its symbol, `b | negative << 5`, and its raw bits and their count.
 fn step_value(v: i32) -> (u32, u32, u32) {
-    let (b, _, _) = split(v.unsigned_abs());
+    let b = 32 - v.unsigned_abs().leading_zeros();
+    assert!(b <= MAX_BITS, "{v} is too large for the format");
     let raw = v.wrapping_sub(step_base(b, v < 0)) as u32;
     (b | ((v < 0) as u32) << 5, raw, b.saturating_sub(1))
 }
 
-/// `u`'s bit length, which is what the step model codes, and the raw bits below its leading one.
-fn split(u: u32) -> (u32, u32, u32) {
-    let b = 32 - u.leading_zeros();
-    assert!(b <= MAX_BITS, "{u} is too large for the format");
-    let m = b.saturating_sub(1);
-    (b, m, u & ((1u32 << m) - 1))
-}
-
+/// The stream so far, from the most significant bit of each word down.
+#[derive(Default)]
 struct BitWriter {
-    bytes: Vec<u8>,
-    acc: u64,
-    have: u32,
-    len: u64,
+    words: Vec<u32>,
+    len: u32,
 }
 
 impl BitWriter {
-    fn new() -> Self {
-        BitWriter {
-            bytes: Vec::new(),
-            acc: 0,
-            have: 0,
-            len: 0,
-        }
-    }
-
+    /// Appends the low `n` bits of `value`.
     fn put(&mut self, value: u32, n: u32) {
         for i in (0..n).rev() {
-            self.acc = (self.acc << 1) | ((value >> i) & 1) as u64;
-            self.have += 1;
-            self.len += 1;
-            if self.have == 8 {
-                self.bytes.push(self.acc as u8);
-                self.acc = 0;
-                self.have = 0;
+            if self.len % 32 == 0 {
+                self.words.push(0);
             }
+            *self.words.last_mut().unwrap() |= ((value >> i) & 1) << (31 - self.len % 32);
+            self.len += 1;
         }
-    }
-
-    fn position(&self) -> u32 {
-        self.len as u32
-    }
-
-    /// The stream as 32-bit words, most significant bit first, plus the zero padding words.
-    fn finish(mut self) -> Vec<u32> {
-        if self.have > 0 {
-            self.bytes.push((self.acc << (8 - self.have)) as u8);
-        }
-        self.bytes.resize(self.bytes.len().next_multiple_of(4), 0);
-        let mut words: Vec<u32> =
-            self.bytes.chunks(4).map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])).collect();
-        words.extend_from_slice(&[0; PADDING_WORDS]);
-        words
     }
 }
 
@@ -125,66 +89,40 @@ fn code_lengths(freqs: &HashMap<u32, u64>, limit: u32) -> Vec<(u32, u32)> {
     }
 }
 
-/// A model as written: symbols in canonical order, and each symbol's (code, length, index).
-struct Coded {
-    ordered: Vec<(u32, u32)>,
-    codes: HashMap<u32, (u32, u32, usize)>,
-}
-
-/// Canonical code assignment: symbols ordered by (length, symbol), codes increasing.
-fn canonical(mut lens: Vec<(u32, u32)>) -> Coded {
+/// Each symbol's code and its length. Codes are canonical: ordered by (length, symbol), increasing.
+fn canonical(mut lens: Vec<(u32, u32)>) -> HashMap<u32, (u32, u32)> {
     lens.sort_by_key(|&(s, l)| (l, s));
     let mut codes = HashMap::new();
     let mut code = 0u32;
     let mut prev = lens[0].1;
-    for (i, &(s, l)) in lens.iter().enumerate() {
+    for (s, l) in lens {
         code <<= l - prev;
-        codes.insert(s, (code, l, i));
+        codes.insert(s, (code, l));
         code += 1;
         prev = l;
     }
-    Coded {
-        ordered: lens,
-        codes,
-    }
+    codes
 }
 
-/// The step model's words: symbol count, code counts per length, each symbol, and the lookahead
-/// table in `StepTable`'s layout.
-fn step_words(c: &Coded) -> Vec<u32> {
-    let mut out = vec![c.ordered.len() as u32];
-    let mut counts = [0u16; MAX_CODE_LEN + 1];
-    for &(_, l) in &c.ordered {
-        counts[l as usize] += 1;
-    }
-    for pair in counts.chunks(2) {
-        out.push(pair[0] as u32 | (pair[1] as u32) << 16);
-    }
-    let mut bits: Vec<u16> = c.ordered.iter().map(|&(s, _)| s as u16).collect();
-    bits.resize(bits.len().next_multiple_of(2), 0);
-    out.extend(bits.chunks(2).map(|q| q[0] as u32 | (q[1] as u32) << 16));
-    let size = 1usize << FAST_BITS;
-    let mut fast = vec![[0, 0, STEP_SLOW]; size];
+/// The step model as `StepTable` lays it out. Entries no code reaches are slow ones of no length.
+fn step_table(codes: &HashMap<u32, (u32, u32)>) -> Vec<[u32; 3]> {
+    let mut table = vec![[0, 0, STEP_SLOW]; 1 << FAST_BITS];
     let half = |h: u32| {
         let (b, m) = (h & 31, (h & 31).saturating_sub(1));
         ((step_base(b, h & 32 != 0) << 5) as u32 | m, m)
     };
-    for (&sym, &(code, len, _)) in &c.codes {
-        if sym == STEP_ESCAPE as u32 {
-            continue;
-        }
-        let ((ex, mx), (ey, my)) = (half(sym & 0xff), half(sym >> 8));
-        if len <= FAST_BITS && len + mx <= 31 && len + mx + my <= 32 {
-            let start = (code << (FAST_BITS - len)) as usize;
-            let span = 1usize << (FAST_BITS - len);
-            let c = len | (len + mx) << 8 | (len + mx + my) << 16;
-            for e in &mut fast[start..start + span] {
-                *e = [ex, ey, c];
+    for (&symbol, &(code, len)) in codes {
+        let mut entry = [0, 0, STEP_SLOW | len << 16 | symbol];
+        if symbol != STEP_ESCAPE {
+            let ((ex, mx), (ey, my)) = (half(symbol & 0xff), half(symbol >> 8));
+            if len + mx <= 31 && len + mx + my <= 32 {
+                entry = [ex, ey, len | (len + mx) << 8 | (len + mx + my) << 16];
             }
         }
+        let spare = FAST_BITS - len;
+        table[(code << spare) as usize..][..1 << spare].fill(entry);
     }
-    out.extend(fast.iter().flatten());
-    out
+    table
 }
 
 /// What a glyph's placements and the pool's shapes turn into, before coding.
@@ -262,32 +200,32 @@ pub fn encode(glyphs: &[GlyphInput], grid_shift: u8) -> Vec<u32> {
     let mut step_freqs: HashMap<u32, u64> = kept.iter().take(1 << FAST_BITS).copied().collect();
     if kept.len() > 1 << FAST_BITS {
         step_freqs = kept.iter().take((1 << FAST_BITS) - 1).copied().collect();
-        step_freqs.insert(STEP_ESCAPE as u32, kept[(1 << FAST_BITS) - 1..].iter().map(|&(_, f)| f).sum());
+        step_freqs.insert(STEP_ESCAPE, kept[(1 << FAST_BITS) - 1..].iter().map(|&(_, f)| f).sum());
     }
     let step_model = canonical(code_lengths(&step_freqs, FAST_BITS));
     let symbol = |dx: i32, dy: i32| {
         let s = pair(dx, dy);
-        if step_model.codes.contains_key(&s) {
+        if step_model.contains_key(&s) {
             s
         } else {
-            STEP_ESCAPE as u32
+            STEP_ESCAPE
         }
     };
 
-    let mut w = BitWriter::new();
+    let mut w = BitWriter::default();
     let mut pool_offsets = vec![0u32; shapes.len()];
     let mut glyph_offsets = vec![0u32; glyphs.len()];
     for op in &ops {
         match *op {
-            Op::PoolStart(i) => pool_offsets[i] = w.position(),
-            Op::GlyphStart(i) => glyph_offsets[i] = w.position(),
+            Op::PoolStart(i) => pool_offsets[i] = w.len,
+            Op::GlyphStart(i) => glyph_offsets[i] = w.len,
             Op::Raw(v, n) => w.put(v, n),
             Op::Step(dx, dy) => {
                 let s = symbol(dx, dy);
-                let (code, len, _) = step_model.codes[&s];
+                let (code, len) = step_model[&s];
                 w.put(code, len);
                 for v in [dx, dy] {
-                    if s == STEP_ESCAPE as u32 {
+                    if s == STEP_ESCAPE {
                         w.put(v as u32 & ((1 << ESCAPE_BITS) - 1), ESCAPE_BITS);
                     } else {
                         let (_, raw, n) = step_value(v);
@@ -297,13 +235,14 @@ pub fn encode(glyphs: &[GlyphInput], grid_shift: u8) -> Vec<u32> {
             }
         }
     }
-    let stream = w.finish();
+    let mut stream = w.words;
+    stream.extend([0; PADDING_WORDS]);
 
     let mut out: Vec<u32> = vec![
         u32::from_le_bytes([VERSION, grid_shift, id_bits as u8, xy_bits as u8]),
         glyphs.len() as u32 | (shapes.len() as u32) << 16,
     ];
-    out.extend(step_words(&step_model));
+    out.extend(step_table(&step_model).as_flattened());
     for (&o, s) in pool_offsets.iter().zip(&shapes) {
         assert!(o < 1 << POOL_SHIFT, "the stream is too long for the format");
         out.push(o | (s.len() as u32) << POOL_SHIFT);

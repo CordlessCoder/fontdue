@@ -553,10 +553,15 @@ impl Cells {
         let [x0, y0, x1, y1] = coords;
         // With the next column and row edge to cross. They are whole numbers, kept as integers so
         // the loop holds two fewer floats; converting one where it is used is exact.
-        let (start_x, end_x, mut target_x) = span(x0, x1, back[0]);
+        let (start_x, end_x, target_x) = span(x0, x1, back[0]);
         let (start_y, end_y, mut target_y) = span(y0, y1, back[1]);
         let [tdx, tdy, dx, dy] = params;
         let [step_x, step_y] = step;
+        // The column the walk is in, and how far past it the next column edge is. A midpoint's
+        // fraction is taken from this column, not by truncating: the sum of two points just left of
+        // an edge can round onto it.
+        let mut column = start_x;
+        let ahead = target_x - start_x;
         let mut tmx = tdx * (target_x as f32 - x0);
         let mut tmy = tdy * (target_y as f32 - y0);
         let tdx = abs(tdx);
@@ -571,17 +576,18 @@ impl Cells {
         let mut cell = self.at(start_x + start_y * w);
         let index_y_inc = step_y * w;
         let dist = (start_x - end_x).unsigned_abs() + (start_y - end_y).unsigned_abs();
-        // The next crossing: the cell it leaves, and the point it crosses at.
+        // The next crossing: the cell it leaves and that cell's column, and the point it crosses at.
         macro_rules! cross {
             () => {{
                 let left = cell;
+                let left_x = column as f32;
                 let y_next: f32;
                 let hx_next: f32;
                 if tmx < tmy {
                     y_next = mul_add(tmx, dy, y0);
-                    hx_next = half_of(target_x);
+                    hx_next = half_of(column + ahead);
                     tmx += tdx;
-                    target_x += step_x;
+                    column += step_x;
                     cell = cell.wrapping_offset(step_x as isize);
                 } else {
                     y_next = target_y as f32;
@@ -590,7 +596,7 @@ impl Cells {
                     target_y += step_y;
                     cell = cell.wrapping_offset(index_y_inc as isize);
                 }
-                (left, y_next, hx_next)
+                (left, left_x, y_next, hx_next)
             }};
         }
         let pairs = dist / 2;
@@ -605,10 +611,10 @@ impl Cells {
         #[cfg(not(target_arch = "xtensa"))]
         let rust_pairs = pairs;
         for _ in 0..rust_pairs {
-            let (cell_a, y_a, hx_a) = cross!();
-            self.add(cell_a, y_prev - y_a, fract_of(hx_prev + hx_a));
-            let (cell_b, y_b, hx_b) = cross!();
-            self.add(cell_b, y_a - y_b, fract_of(hx_a + hx_b));
+            let (cell_a, x_a, y_a, hx_a) = cross!();
+            self.add(cell_a, y_prev - y_a, hx_prev + hx_a - x_a);
+            let (cell_b, x_b, y_b, hx_b) = cross!();
+            self.add(cell_b, y_a - y_b, hx_a + hx_b - x_b);
             hx_prev = hx_b;
             y_prev = y_b;
         }
@@ -626,14 +632,16 @@ impl Cells {
                 core::arch::asm!(
                     "1:",
                     "olt.s   b0, {tmx}, {tmy}",
+                    "float.s {t1}, {col}, 0",
                     "bf      b0, 2f",
                     "mov.s   {ya}, {y0}",
                     "madd.s  {ya}, {tmx}, {dy}",
-                    "float.s {ha}, {tx}, 1",
+                    "add     {la}, {col}, {ahead}",
+                    "float.s {ha}, {la}, 1",
                     "add.s   {tmx}, {tmx}, {tdx}",
                     "mov     {la}, {cell}",
                     "addx4   {cell}, {sx}, {cell}",
-                    "add     {tx}, {tx}, {sx}",
+                    "add     {col}, {col}, {sx}",
                     "j       3f",
                     "2:",
                     "mov.s   {ha}, {hx0}",
@@ -648,27 +656,25 @@ impl Cells {
                     "add.s   {hp}, {hp}, {ha}",
                     "sub.s   {yp}, {yp}, {ya}",
                     "olt.s   b0, {tmx}, {tmy}",
+                    "float.s {t2}, {col}, 0",
                     "bf      b0, 4f",
                     "mov.s   {yb}, {y0}",
                     "madd.s  {yb}, {tmx}, {dy}",
-                    "trunc.s {ia}, {hp}, 0",
-                    "float.s {hb}, {tx}, 1",
+                    "add     {lb}, {col}, {ahead}",
+                    "float.s {hb}, {lb}, 1",
                     "add.s   {tmx}, {tmx}, {tdx}",
                     "mov     {lb}, {cell}",
                     "addx4   {cell}, {sx}, {cell}",
-                    "add     {tx}, {tx}, {sx}",
-                    "float.s {t1}, {ia}, 0",
+                    "add     {col}, {col}, {sx}",
                     "j       5f",
                     "4:",
                     "mov.s   {hb}, {hx0}",
                     "madd.s  {hb}, {tmy}, {hdx}",
-                    "trunc.s {ia}, {hp}, 0",
                     "float.s {yb}, {ty}, 0",
                     "add.s   {tmy}, {tmy}, {tdy}",
                     "mov     {lb}, {cell}",
                     "addx4   {cell}, {iy}, {cell}",
                     "add     {ty}, {ty}, {sy}",
-                    "float.s {t1}, {ia}, 0",
                     "5:",
                     // Both crossings' fractions and parts, interleaved; the first's writes, then
                     // the second's.
@@ -676,9 +682,7 @@ impl Cells {
                     "add.s   {hp}, {ha}, {hb}",
                     "sub.s   {ha}, {ya}, {yb}",
                     "mul.s   {t1}, {yp}, {t1}",
-                    "trunc.s {ib}, {hp}, 0",
                     "lsi     {ya}, {la}, 4",
-                    "float.s {t2}, {ib}, 0",
                     "sub.s   {yp}, {yp}, {t1}",
                     "add.s   {ya}, {ya}, {t1}",
                     "sub.s   {t2}, {hp}, {t2}",
@@ -715,16 +719,15 @@ impl Cells {
                     t1 = out(freg) _,
                     t2 = out(freg) _,
                     cell = inout(reg) cell,
-                    tx = inout(reg) target_x,
+                    col = inout(reg) column,
                     ty = inout(reg) target_y,
                     n = inout(reg) n,
                     sx = in(reg) step_x,
                     sy = in(reg) step_y,
                     iy = in(reg) index_y_inc,
+                    ahead = in(reg) ahead,
                     la = out(reg) _,
                     lb = out(reg) _,
-                    ia = out(reg) _,
-                    ib = out(reg) _,
                     out("b0") _,
                     options(nostack)
                 );
@@ -734,12 +737,12 @@ impl Cells {
         if dist % 2 == 1 {
             // The last crossing: the walk's state after it is not read.
             #[allow(unused_assignments)]
-            let (cell_a, y_a, hx_a) = cross!();
-            self.add(cell_a, y_prev - y_a, fract_of(hx_prev + hx_a));
+            let (cell_a, x_a, y_a, hx_a) = cross!();
+            self.add(cell_a, y_prev - y_a, hx_prev + hx_a - x_a);
             hx_prev = hx_a;
             y_prev = y_a;
         }
-        self.add(self.at(end_x + end_y * w), y_prev - y1, fract_of(hx_prev + halve(x1)));
+        self.add(self.at(end_x + end_y * w), y_prev - y1, hx_prev + halve(x1) - end_x as f32);
     }
 }
 

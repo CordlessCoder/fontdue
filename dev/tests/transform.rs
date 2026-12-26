@@ -141,6 +141,27 @@ fn quarter_turn_is_clockwise() {
     matches_upright(Transform::rotation(0.0, 1.0), |x, y| (-y - 1, x), 1);
 }
 
+/// Turned by an angle, a stem's edges lean by the rounding of the angle's sine or cosine: they are
+/// near-vertical segments that end on or just beside a whole column.
+#[test]
+fn quarter_turns_by_angle_match_exact_ones() {
+    use core::f32::consts::{FRAC_PI_2, PI};
+    let font = roboto();
+    let (mut a, mut b) = (Raster::empty(), Raster::empty());
+    for angle in [FRAC_PI_2, PI, 3.0 * FRAC_PI_2] {
+        let (sin, cos) = angle.sin_cos();
+        let (near, exact) = (Transform::rotation(cos, sin), Transform::rotation(cos.round(), sin.round()));
+        for px in [16.0, 19.0, 32.0, 64.0] {
+            for index in 0..font.glyph_count() {
+                let want = transformed(&font, &mut a, index, px, exact, (0.0, 0.0));
+                let got = transformed(&font, &mut b, index, px, near, (0.0, 0.0));
+                let d = max_diff(&want, &got);
+                assert!(d <= 1, "glyph {index} at {px} px turned by {angle} differs by {d}");
+            }
+        }
+    }
+}
+
 /// A mirror reverses winding, which negates the accumulated area; coverage takes its magnitude.
 #[test]
 fn mirror_matches_upright() {

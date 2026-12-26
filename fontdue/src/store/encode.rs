@@ -1,10 +1,10 @@
 //! Encoder for the format described in the parent module. The macro runs it at compile time.
 
 use super::{
-    Bounds, FAST_BITS, GLYPH_SHIFT, MAX_BITS, MAX_CODE_LEN, PADDING_WORDS, POOL_SHIFT, STEP_ESCAPE,
-    STEP_SLOW, VERSION,
+    FAST_BITS, GLYPH_SHIFT, MAX_BITS, MAX_CODE_LEN, PADDING_WORDS, POOL_SHIFT, STEP_ESCAPE, STEP_SLOW,
+    VERSION,
 };
-use crate::{Glyph, HashMap};
+use crate::{Glyph, HashMap, OutlineBounds};
 use alloc::collections::BinaryHeap;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 /// point, and its advance width in font units.
 pub struct GlyphInput {
     pub chains: Vec<Vec<(i32, i32)>>,
-    pub bounds: Bounds,
+    pub bounds: OutlineBounds,
     pub advance_width: f32,
 }
 
@@ -197,8 +197,8 @@ enum Op {
     GlyphStart(usize),
 }
 
-/// The encoded store, as bytes ready to embed with `include_store!`.
-pub fn encode(glyphs: &[GlyphInput], grid_shift: u8) -> Vec<u8> {
+/// The encoded store, for [`Store::new`](super::Store::new).
+pub fn encode(glyphs: &[GlyphInput], grid_shift: u8) -> Vec<u32> {
     // Pool: unique shapes as steps from their own first point.
     let mut pool: HashMap<Vec<(i32, i32)>, usize> = HashMap::new();
     let mut shapes: Vec<Vec<(i32, i32)>> = Vec::new();
@@ -327,7 +327,7 @@ pub fn encode(glyphs: &[GlyphInput], grid_shift: u8) -> Vec<u8> {
     }
     out.push(stream.len() as u32);
     out.extend(&stream);
-    out.iter().flat_map(|w| w.to_le_bytes()).collect()
+    out
 }
 
 /// Nearest integer, halves away from zero, as `f64::round` does. That needs `std`.
@@ -353,7 +353,7 @@ pub fn glyph_input(g: &Glyph, grid_shift: u8) -> GlyphInput {
 /// The glyph's contours as chains of points quantized to `2^-grid_shift` font units, and bounds
 /// computed from the quantized points. Quantizing can make neighbouring points equal; the
 /// repeats are dropped, and so is a contour left with one point.
-pub fn chains(g: &Glyph, grid_shift: u8) -> (Vec<Vec<(i32, i32)>>, Bounds) {
+pub fn chains(g: &Glyph, grid_shift: u8) -> (Vec<Vec<(i32, i32)>>, OutlineBounds) {
     let scale = (1u32 << grid_shift) as f64;
     let q = |p: [f32; 2]| (round(p[0] as f64 * scale), round(p[1] as f64 * scale));
     let mut out = Vec::new();
@@ -377,7 +377,7 @@ pub fn chains(g: &Glyph, grid_shift: u8) -> (Vec<Vec<(i32, i32)>>, Bounds) {
     }
     let unit = 1.0 / scale as f32;
     let (width, height) = (w as f32 * unit, h as f32 * unit);
-    let bounds = Bounds {
+    let bounds = OutlineBounds {
         xmin: g.bounds().xmin,
         ymin: g.bounds().ymin + g.bounds().height - height,
         width,

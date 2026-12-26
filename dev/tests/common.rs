@@ -423,18 +423,16 @@ fn store_generic_and_dyn_agree() {
     }
 }
 
-/// A store encoded at run time, as the macro does, and viewed as the words the decoder reads.
+/// A store encoded at run time, as the macro does.
 fn encoded_roboto() -> Vec<u32> {
     use fontdue::store::encode;
     let font = roboto();
     let inputs: Vec<_> = font.internal_glyph_slice().iter().map(|g| encode::glyph_input(g, 4)).collect();
-    encode::encode(&inputs, 4).chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    encode::encode(&inputs, 4)
 }
 
 fn store_check(words: &[u32]) -> Option<fontdue::store::Error> {
-    // SAFETY: reinterpreting initialized u32s as their bytes, with u32 alignment.
-    let view = unsafe { core::slice::from_raw_parts(words.as_ptr() as *const u8, 4 * words.len()) };
-    fontdue::store::Store::new(view).err()
+    fontdue::store::Store::new(words).err()
 }
 
 /// Every decoded segment meets `OutlineSource`'s contract: its points lie inside its glyph's
@@ -444,9 +442,7 @@ fn store_check(words: &[u32]) -> Option<fontdue::store::Error> {
 fn store_points_lie_inside_bounds() {
     use fontdue::store::Store;
     let words = encoded_roboto();
-    // SAFETY: as in `store_check`.
-    let view = unsafe { core::slice::from_raw_parts(words.as_ptr() as *const u8, 4 * words.len()) };
-    let store = Store::new(view).unwrap();
+    let store = Store::new(&words).unwrap();
     for g in 0..store.glyph_count() {
         let b = store.grid_bounds(g);
         for [x0, y0, x1, y1] in segments(store.points(g)) {
@@ -468,9 +464,7 @@ fn corrupt_stores_are_rejected() {
     use fontdue::store::{Error, Store};
     let words = encoded_roboto();
     assert_eq!(store_check(&words), None, "the unmodified store must parse");
-    // SAFETY: as in `store_check`.
-    let view = unsafe { core::slice::from_raw_parts(words.as_ptr() as *const u8, 4 * words.len()) };
-    let store = Store::new(view).unwrap();
+    let store = Store::new(&words).unwrap();
     let parts = store.parts();
     let word_of = |s: &[u32]| (s.as_ptr() as usize - words.as_ptr() as usize) / 4;
     let (pools_at, glyphs_at, stream_at) =
@@ -533,9 +527,7 @@ fn every_glyph_is_closed_contours() {
 
     use fontdue::store::Store;
     let words = encoded_roboto();
-    // SAFETY: as in `store_check`.
-    let view = unsafe { core::slice::from_raw_parts(words.as_ptr() as *const u8, 4 * words.len()) };
-    let store = Store::new(view).unwrap();
+    let store = Store::new(&words).unwrap();
     for g in 0..store.glyph_count() {
         assert_eq!(open_contours(store.points(g)), 0, "store glyph {g}");
     }

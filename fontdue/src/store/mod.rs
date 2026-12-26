@@ -8,8 +8,7 @@
 //!
 //! # Format (version 5)
 //!
-//! The whole blob is 32-bit little-endian words and must start 4-byte aligned in memory, which
-//! [`include_store!`] arranges.
+//! A store is 32-bit words. Fields packed into one are written from its low bits up.
 //!
 //! ```text
 //! word   version | grid_shift << 8 | id_bits << 16 | xy_bits << 24
@@ -41,61 +40,49 @@
 #[doc(hidden)]
 pub mod encode;
 
-pub const MAX_CODE_LEN: usize = 15;
+const MAX_CODE_LEN: usize = 15;
 /// Bit lengths run from 0 to `MAX_BITS`.
-pub const MAX_SYMBOLS: usize = MAX_BITS as usize + 1;
-/// Longest zigzagged dx or dy.
-pub const MAX_BITS: u32 = 24;
-pub const VERSION: u8 = 5;
+const MAX_SYMBOLS: usize = MAX_BITS as usize + 1;
+/// The most bits the size of a dx or dy may have.
+const MAX_BITS: u32 = 24;
+const VERSION: u8 = 5;
 /// Bits of lookahead in the step table.
-pub const FAST_BITS: u32 = 8;
+const FAST_BITS: u32 = 8;
 const FAST_SIZE: usize = 1 << FAST_BITS;
 /// The stream ends in this many zero words, so the second word of any read stays inside it.
-pub const PADDING_WORDS: usize = 2;
+const PADDING_WORDS: usize = 2;
 const GLYPH_WORDS: usize = 5;
 const STEP_ENTRY_WORDS: usize = 3;
 /// Set in a step entry's third word when the step needs `slow_step`: a code longer than
 /// `FAST_BITS`, or a step whose code and raw bits do not fit one 32-bit peek.
-pub const STEP_SLOW: u32 = 1 << 31;
+const STEP_SLOW: u32 = 1 << 31;
 /// The step symbol whose values follow as raw fields.
-pub const STEP_ESCAPE: u16 = 0xffff;
+const STEP_ESCAPE: u16 = 0xffff;
 /// Width of an escaped value.
-pub const ESCAPE_BITS: u32 = MAX_BITS + 1;
+const ESCAPE_BITS: u32 = MAX_BITS + 1;
 
 /// The base a value of bit length `b` and sign `negative` adds its raw bits to.
-pub fn step_base(b: u32, negative: bool) -> i32 {
+fn step_base(b: u32, negative: bool) -> i32 {
     match (b, negative) {
         (0, _) => 0,
         (b, false) => 1 << (b - 1),
         (b, true) => 1 - (1 << b),
     }
 }
+
 /// Pool words keep a shape's bit offset below this bit and its step count above it.
-pub const POOL_SHIFT: u32 = 21;
+const POOL_SHIFT: u32 = 21;
 /// Glyph words keep the record's bit offset below this bit and its placement count above it.
-pub const GLYPH_SHIFT: u32 = 24;
+const GLYPH_SHIFT: u32 = 24;
 
 #[derive(Debug, PartialEq)]
 pub enum Error {
     Truncated,
     Version,
     BadModel,
-    /// The blob does not start 4-byte aligned in memory, or is not a whole number of words.
-    Misaligned,
     /// Decoding some glyph would read outside the stream, use a pool id past the pool or leave the
     /// glyph's bounds, or its place or advance is not finite.
     Corrupt,
-}
-
-/// Embeds a store file with the 4-byte alignment [`Store::new`] requires, as a `&'static [u8]`.
-#[macro_export]
-macro_rules! include_store {
-    ($path:expr) => {{
-        #[repr(C, align(4))]
-        struct Aligned<T: ?Sized>(T);
-        static STORE: &Aligned<[u8]> = &Aligned(*include_bytes!($path));
-        &STORE.0
-    }};
 }
 
 /// The step model's tables. Each lookahead entry is three words, chosen so a step decodes from one
@@ -188,7 +175,7 @@ impl Mode for Trusted {
         debug_assert!(i < words.len());
         // SAFETY: a `Store` built by `new` has decoded every glyph under `Checked`, which reads
         // exactly the words this decode reads, since decoding is deterministic over immutable
-        // data. `new_unchecked` moves that obligation to its caller.
+        // data. `from_parts` moves that obligation to its caller.
         unsafe { *words.get_unchecked(i) }
     }
 
@@ -333,18 +320,7 @@ fn step<M: Mode>(mode: &M, words: &[u32], pos: u32, t: &StepTable<'_>) -> (i32, 
     (value(c & 31, ex), value((c >> 8) & 31, ey), pos.wrapping_add(c >> 16))
 }
 
-/// Bounding box of a glyph's points, in font units, with the same meaning as fontdue's
-/// `OutlineBounds`: what the encoder takes. The store keeps it in grid units, and every decoded
-/// point lies inside that.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bounds {
-    pub xmin: f32,
-    pub ymin: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-/// A parsed store. Everything is read in place from the blob; parsing only checks it and records
+/// A parsed store. Everything is read in place from its words; parsing only checks it and records
 /// where each part starts.
 #[derive(Clone, Copy)]
 pub struct Store<'a> {
@@ -390,12 +366,10 @@ fn take<'a>(data: &mut &'a [u32], n: usize) -> Result<&'a [u32], Error> {
 impl<'a> Store<'a> {
     /// Parses a store and decodes every glyph once with checked reads. Rejects a store any of
     /// whose reads would leave the stream, any of whose points would leave its glyph's bounds, or any
-    /// of whose glyphs has a place or advance that is not finite.
-    /// That is what makes the unchecked reads in [`lines`] and drawing the store sound. The walk
-    /// costs one decode of the whole font.
-    ///
-    /// [`lines`]: Store::lines
-    pub fn new(data: &'a [u8]) -> Result<Self, Error> {
+    /// of whose glyphs has a place or advance that is not finite. That is what makes the unchecked
+    /// reads in [`points`](Store::points) and drawing the store sound. The walk costs one decode of
+    /// the whole font.
+    pub fn new(data: &'a [u32]) -> Result<Self, Error> {
         let store = Self::parse(data)?;
         for g in 0..store.glyph_count {
             let mut decoder = store.decoder(Checked(core::cell::Cell::new(false)), g);
@@ -405,17 +379,6 @@ impl<'a> Store<'a> {
             }
         }
         Ok(store)
-    }
-
-    /// Parses and checks a store's tables without the decoding walk in [`new`](Store::new).
-    ///
-    /// # Safety
-    ///
-    /// `data` must be a store written by this crate's encoder and not modified since. The decoder
-    /// reads the stream without bounds checks, and the raster writes each decoded point without
-    /// bounds checks, so a corrupt stream is undefined behaviour.
-    pub unsafe fn new_unchecked(data: &'a [u8]) -> Result<Self, Error> {
-        Self::parse(data)
     }
 
     #[doc(hidden)]
@@ -460,13 +423,7 @@ impl<'a> Store<'a> {
         }
     }
 
-    fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
-        // SAFETY: every bit pattern is a valid u32. The checks below reject a blob that is not
-        // 4-byte aligned or not a whole number of words, so the middle slice is all of it.
-        let (prefix, mut data, suffix) = unsafe { bytes.align_to::<u32>() };
-        if !prefix.is_empty() || !suffix.is_empty() {
-            return Err(Error::Misaligned);
-        }
+    fn parse(mut data: &'a [u32]) -> Result<Self, Error> {
         let head = take(&mut data, 2)?;
         let [version, grid_shift, id_bits, xy_bits] = head[0].to_le_bytes();
         if version != VERSION {
@@ -555,10 +512,6 @@ impl<'a> Store<'a> {
         self.glyph_count
     }
 
-    pub fn pool_count(&self) -> u16 {
-        self.pool_count
-    }
-
     /// The glyph's record words after the stream offset, or zeros for an index past the end.
     #[inline(always)]
     fn record(&self, glyph: u16) -> [u32; GLYPH_WORDS - 1] {
@@ -575,17 +528,6 @@ impl<'a> Store<'a> {
             ymin: f32::from_bits(ymin),
             width: (size & 0xffff) as f32,
             height: (size >> 16) as f32,
-        }
-    }
-
-    /// The glyph's bounds in font units.
-    pub fn bounds(&self, glyph: u16) -> Bounds {
-        let b = self.grid_bounds(glyph);
-        Bounds {
-            xmin: b.xmin * self.grid,
-            ymin: b.ymin * self.grid,
-            width: b.width * self.grid,
-            height: b.height * self.grid,
         }
     }
 
@@ -629,9 +571,8 @@ impl<'a> Store<'a> {
 
 // SAFETY: a `Store` built by `new` has decoded every glyph under `Checked`, which requires every
 // point to lie inside the glyph's size in grid units, which is what `grid_bounds` returns. The
-// trusted decode yields exactly those points. `new_unchecked` and `from_parts` move that
-// obligation to their callers. Points are whole grid units, so every coordinate is zero or at
-// least 1.
+// trusted decode yields exactly those points. `from_parts` moves that obligation to its caller.
+// Points are whole grid units, so every coordinate is zero or at least 1.
 unsafe impl crate::OutlineSource for Store<'_> {
     #[inline]
     fn info(&self, glyph: u16) -> crate::OutlineInfo {

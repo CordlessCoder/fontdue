@@ -461,13 +461,11 @@ fn stored(glyphs: &[&Glyph], grid: u32) -> Outlines {
     let shift = grid.trailing_zeros() as u8;
     let inputs: Vec<encode::GlyphInput> =
         glyphs.iter().map(|glyph| encode::glyph_input(glyph, shift)).collect();
-    let bytes = encode::encode(&inputs, shift);
-    let words: Vec<u32> = bytes.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-    // SAFETY: reinterpreting initialized u32s as their bytes, which is how the store reads them.
-    let view = unsafe { std::slice::from_raw_parts(words.as_ptr() as *const u8, 4 * words.len()) };
+    let words = encode::encode(&inputs, shift);
     // The full checked walk, here rather than on the device: every read inside the stream, every
     // point inside its glyph's bounds. The emitted store is exactly these parts.
-    let store = Store::new(view).unwrap_or_else(|e| panic!("the encoded store failed its own check: {e:?}"));
+    let store =
+        Store::new(&words).unwrap_or_else(|e| panic!("the encoded store failed its own check: {e:?}"));
     let p = store.parts();
     let tables = [
         table("STEP_BITS", quote! { u16 }, p.step_bits),

@@ -211,6 +211,17 @@ impl Default for FontSettings {
     }
 }
 
+impl FontSettings {
+    /// Turns away a scale that curves cannot be flattened for: a negative one would never be fine enough.
+    pub(crate) fn check(&self) -> FontResult<()> {
+        if self.scale > 0.0 && self.scale <= f32::MAX {
+            Ok(())
+        } else {
+            Err("FontSettings::scale must be positive and finite.")
+        }
+    }
+}
+
 /// Represents a font. Fonts are immutable after creation and owns its own copy of the font data.
 #[derive(Clone)]
 pub struct Font {
@@ -422,6 +433,7 @@ pub(crate) fn outline_glyph(face: &Face, index: u16, scale: f32, units_per_em: f
 impl Font {
     /// Constructs a font from an array of bytes.
     pub fn from_bytes<Data: Deref<Target = [u8]>>(data: Data, settings: FontSettings) -> FontResult<Font> {
+        settings.check()?;
         let hash = crate::hash::hash(&data);
 
         let face = match Face::parse(&data, settings.collection_index) {

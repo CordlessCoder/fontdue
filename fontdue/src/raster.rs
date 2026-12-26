@@ -87,7 +87,7 @@ impl<'a> Raster<'a> {
     ///
     /// # Panics
     ///
-    /// If `w * h + 3` exceeds `i32::MAX`, or the raster borrows a slice too short for it.
+    /// If `w`, `h` or `w * h + 3` exceeds `i32::MAX`, or the raster borrows a slice too short for it.
     pub fn resize(&mut self, w: usize, h: usize) {
         // The line walk writes without bounds checks off `w` and `h`, computing cell indices in
         // `i32`. A wrapped length would leave the buffer shorter than the dimensions it trusts,
@@ -95,10 +95,11 @@ impl<'a> Raster<'a> {
         let len = w
             .checked_mul(h)
             .and_then(|area| area.checked_add(3))
-            .filter(|&len| len <= i32::MAX as usize)
+            .filter(|&len| len.max(w).max(h) <= i32::MAX as usize)
             .expect("raster dimensions overflow i32");
-        self.w = w;
-        self.h = h;
+        // Set once the buffer fits them: the allocation and the slice below can panic, and a caller
+        // that catches it still has the raster.
+        (self.w, self.h) = (0, 0);
         match &mut self.a {
             RasterBuffer::Owned(a) => {
                 // Clear first, so the refill writes `len` elements and no more. Zeroing before
@@ -118,6 +119,7 @@ impl<'a> Raster<'a> {
                 a[..len].fill(0.0);
             }
         }
+        (self.w, self.h) = (w, h);
     }
 
     /// Turns the drawing into coverage by the nonzero rule, which font outlines use: a byte a pixel,

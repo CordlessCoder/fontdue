@@ -217,6 +217,32 @@ fn invalid_px_panics_instead_of_writing_out_of_bounds() {
     }
 }
 
+/// Flattening for a negative scale would never end.
+#[test]
+fn a_scale_that_is_not_positive_is_an_error() {
+    let data = &include_bytes!("../resources/fonts/Roboto-Regular.ttf")[..];
+    for scale in [0.0, -1.0, f32::INFINITY, f32::NAN] {
+        let settings = FontSettings {
+            scale,
+            ..FontSettings::default()
+        };
+        assert!(Font::from_bytes(data, settings).is_err(), "{scale}");
+        assert!(fontdue::LazyFont::from_bytes(data, settings).is_err(), "{scale}");
+    }
+}
+
+/// A raster that failed to resize is empty, so a later draw cannot trust a size it does not have.
+#[test]
+fn a_failed_resize_leaves_the_raster_empty() {
+    use fontdue::raster::Raster;
+    let mut store = [0.0; 12];
+    let mut raster = Raster::from_slice(&mut store, 3, 3).unwrap();
+    let resized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| raster.resize(100, 100)));
+    assert!(resized.is_err());
+    assert_eq!((raster.width(), raster.height()), (0, 0));
+    assert!(std::panic::catch_unwind(|| Raster::new(0, 1 << 40)).is_err());
+}
+
 #[test]
 fn extreme_but_valid_px_still_renders() {
     let font = roboto();

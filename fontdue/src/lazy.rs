@@ -32,6 +32,7 @@ impl<'a> LazyFont<'a> {
     /// Parses the font's tables from `data`. `settings.load_substitutions` has no effect: every
     /// glyph is available.
     pub fn from_bytes(data: &'a [u8], settings: FontSettings) -> FontResult<LazyFont<'a>> {
+        settings.check()?;
         let face = Face::parse(data, settings.collection_index).map_err(convert_error)?;
         // `Font` takes the first horizontal format 0 subtable.
         let kern = face.tables().kern.and_then(|kern| {

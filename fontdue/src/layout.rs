@@ -227,12 +227,15 @@ pub struct LinePosition {
 }
 
 impl LinePosition {
-    /// Makes room for text of a style with these line metrics.
-    fn include(&mut self, metrics: &LineMetrics) {
-        self.max_ascent = self.max_ascent.max(ceil(metrics.ascent));
-        self.min_descent = self.min_descent.min(ceil(metrics.descent));
-        self.max_line_gap = self.max_line_gap.max(ceil(metrics.line_gap));
-        self.max_new_line_size = self.max_new_line_size.max(ceil(metrics.new_line_size));
+    /// Sizes the line for text of these styles.
+    fn fit(&mut self, styles: &[(usize, LineMetrics)]) {
+        (self.max_ascent, self.min_descent, self.max_line_gap, self.max_new_line_size) = (0.0, 0.0, 0.0, 0.0);
+        for (_, metrics) in styles {
+            self.max_ascent = self.max_ascent.max(ceil(metrics.ascent));
+            self.min_descent = self.min_descent.min(ceil(metrics.descent));
+            self.max_line_gap = self.max_line_gap.max(ceil(metrics.line_gap));
+            self.max_new_line_size = self.max_new_line_size.max(ceil(metrics.new_line_size));
+        }
     }
 }
 
@@ -278,6 +281,8 @@ pub struct Layout<U: Copy + Clone = ()> {
     /// the last glyph on a line if a linebreak is required.
     linebreak_idx: usize,
 
+    /// The index of each append's first glyph, and the line metrics of its style.
+    styles: Vec<(usize, LineMetrics)>,
     /// Layout state of each line currently laid out. This always has at least 1 element.
     line_metrics: Vec<LinePosition>,
     /// The x position the next glyph starts at.
@@ -307,6 +312,7 @@ impl<'a, U: Copy + Clone> Layout<U> {
             line_height: 1.0,
             output: Vec::new(),
             glyphs: Vec::new(),
+            styles: Vec::new(),
             line_metrics: Vec::new(),
             linebreaker: Linebreaker::new(),
             linebreak_prev: LINEBREAK_NONE,
@@ -359,6 +365,7 @@ impl<'a, U: Copy + Clone> Layout<U> {
     pub fn clear(&mut self) {
         self.glyphs.clear();
         self.output.clear();
+        self.styles.clear();
         self.line_metrics.clear();
         self.line_metrics.push(LinePosition::default());
 
@@ -405,10 +412,7 @@ impl<'a, U: Copy + Clone> Layout<U> {
 
         let font = fonts[style.font_index];
 
-        let line_metrics = font.horizontal_line_metrics(style.px);
-        if let (Some(line), Some(metrics)) = (self.line_metrics.last_mut(), &line_metrics) {
-            line.include(metrics);
-        }
+        self.styles.push((self.glyphs.len(), font.horizontal_line_metrics(style.px).unwrap_or_default()));
 
         for (prev_byte_offset, character) in style.text.char_indices() {
             let linebreak = self.linebreaker.next(character).mask(self.wrap_mask);
@@ -440,32 +444,13 @@ impl<'a, U: Copy + Clone> Layout<U> {
                 if let Some(line) = self.line_metrics.last_mut() {
                     line.glyph_end = self.linebreak_idx;
                     line.padding = self.max_width - (self.linebreak_pos - self.start_pos);
-                    self.height += line.max_new_line_size * self.line_height;
                     next_glyph_start = self.linebreak_idx + 1;
                 }
-                let mut line = LinePosition {
+                self.line_metrics.push(LinePosition {
                     glyph_start: next_glyph_start,
                     tracking_x: self.linebreak_pos,
                     ..LinePosition::default()
-                };
-                line_metrics.iter().for_each(|metrics| line.include(metrics));
-                // The glyphs carried down may be of earlier styles.
-                let mut last = None;
-                for GlyphPosition {
-                    font_index,
-                    key,
-                    ..
-                } in self.glyphs.iter().skip(next_glyph_start)
-                {
-                    if last != Some((*font_index, key.px)) {
-                        last = Some((*font_index, key.px));
-                        fonts[*font_index]
-                            .horizontal_line_metrics(key.px)
-                            .iter()
-                            .for_each(|m| line.include(m));
-                    }
-                }
-                self.line_metrics.push(line);
+                });
                 self.start_pos = self.linebreak_pos;
                 self.linebreak_pos = self.current_pos;
                 self.linebreak_idx = self.glyphs.len().saturating_sub(1);
@@ -508,6 +493,18 @@ impl<'a, U: Copy + Clone> Layout<U> {
         // The second layout pass requires at least 1 glyph to layout.
         if self.glyphs.is_empty() {
             return;
+        }
+
+        // Only now is it settled which line each glyph is on.
+        self.height = 0.0;
+        let last = self.line_metrics.len() - 1;
+        for (i, line) in self.line_metrics.iter_mut().enumerate() {
+            let first = self.styles.partition_point(|style| style.0 <= line.glyph_start) - 1;
+            let end = self.styles.partition_point(|style| style.0 <= line.glyph_end);
+            line.fit(&self.styles[first..end]);
+            if i < last {
+                self.height += line.max_new_line_size * self.line_height;
+            }
         }
 
         self.output.clear();

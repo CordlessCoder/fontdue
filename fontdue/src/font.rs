@@ -68,7 +68,7 @@ pub struct Metrics {
 }
 
 /// Metrics associated with line positioning.
-#[derive(Copy, Clone, PartialEq, Debug)]
+#[derive(Copy, Clone, PartialEq, Debug, Default)]
 pub struct LineMetrics {
     /// The highest point that any glyph in the font extends to above the baseline. Typically
     /// positive.

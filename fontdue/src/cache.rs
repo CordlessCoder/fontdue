@@ -388,3 +388,26 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
         self.with_entry(index, |g| f(g))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Font, FontSettings};
+
+    /// One pin more would carry out of the count, and the record be evicted while it is read.
+    #[test]
+    fn a_record_with_every_pin_taken_is_not_pinned_again() {
+        let data: &[u8] = include_bytes!("../../dev/resources/fonts/Roboto-Regular.ttf");
+        let font = Font::from_bytes(data, FontSettings::default()).unwrap();
+        let mut words = [0; 1000];
+        let cached = Cached::new(font, &mut words);
+        let index = cached.lookup_glyph_index('l');
+        cached.glyph_info(index);
+        let pins = || cached.word(0) >> 16;
+        for _ in 0..u16::MAX {
+            assert!(cached.pin(0));
+        }
+        cached.with_glyph_at_index(index, &mut |_| assert_eq!(pins(), u32::from(u16::MAX)));
+        assert_eq!(pins(), u32::from(u16::MAX));
+    }
+}

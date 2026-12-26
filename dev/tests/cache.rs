@@ -2,6 +2,7 @@ use fontdue::raster::Raster;
 use fontdue::{Cached, Font, FontRepr, FontSettings, GlyphRef, LazyFont, LineMetrics, Transform};
 use fontdue_macros::fontdue_font_from_file;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Barrier;
 
 fontdue_font_from_file!(STORE_ROBOTO, "../resources/fonts/Roboto-Regular.ttf", scale: 32, store: true);
 
@@ -86,12 +87,34 @@ fn glyphs_larger_than_the_arena_draw_uncached() {
 }
 
 /// A font that counts its decodes.
-struct Counting<'a> {
-    font: LazyFont<'a>,
+struct Counting {
+    font: LazyFont<'static>,
     decodes: AtomicUsize,
+    /// Where the first two decodes wait for each other.
+    meet: Option<Barrier>,
 }
 
-impl FontRepr for Counting<'_> {
+impl Counting {
+    fn new() -> Self {
+        Counting {
+            font: LazyFont::from_bytes(ROBOTO, settings()).unwrap(),
+            decodes: AtomicUsize::new(0),
+            meet: None,
+        }
+    }
+
+    fn decodes(&self) -> usize {
+        self.decodes.load(Ordering::Relaxed)
+    }
+}
+
+/// The words the cache stores for a glyph, from the eager font's identical copy.
+fn words_for(eager: &Font, c: char) -> usize {
+    let g = &eager.internal_glyph_slice()[eager.lookup_glyph_index(c) as usize];
+    10 + g.contours().len() + 2 * g.points().len()
+}
+
+impl FontRepr for Counting {
     fn name(&self) -> Option<&str> {
         self.font.name()
     }
@@ -120,7 +143,10 @@ impl FontRepr for Counting<'_> {
         self.font.get_glyph_at_index(index)
     }
     fn with_glyph_at_index(&self, index: u16, f: &mut dyn FnMut(&GlyphRef<'_>)) {
-        self.decodes.fetch_add(1, Ordering::Relaxed);
+        let before = self.decodes.fetch_add(1, Ordering::Relaxed);
+        if let Some(meet) = self.meet.as_ref().filter(|_| before < 2) {
+            meet.wait();
+        }
         self.font.with_glyph_at_index(index, f)
     }
 }
@@ -129,21 +155,12 @@ impl FontRepr for Counting<'_> {
 #[test]
 fn keeps_glyphs_until_the_oldest_must_go() {
     let eager = Font::from_bytes(ROBOTO, settings()).unwrap();
-    // The words the cache stores for a glyph, from the eager font's identical copy.
-    let words_for = |c: char| {
-        let g = &eager.internal_glyph_slice()[eager.lookup_glyph_index(c) as usize];
-        10 + g.contours().len() + 2 * g.points().len()
-    };
-    let (l, o, i, x) = (words_for('l'), words_for('o'), words_for('i'), words_for('x'));
+    let [l, o, i, x] = ['l', 'o', 'i', 'x'].map(|c| words_for(&eager, c));
     assert!(x <= l + o, "the test needs 'x' to fit where 'l' and 'o' were");
-    let font = Counting {
-        font: LazyFont::from_bytes(ROBOTO, settings()).unwrap(),
-        decodes: AtomicUsize::new(0),
-    };
     // Room for exactly 'l', 'o' and 'i'.
     let mut words = vec![0u32; l + o + i];
-    let cached = Cached::new(font, &mut words);
-    let decodes = || cached.font().decodes.load(Ordering::Relaxed);
+    let cached = Cached::new(Counting::new(), &mut words);
+    let decodes = || cached.font().decodes();
     let metrics = |c: char| cached.metrics(c, 20.0);
     for c in ['l', 'o', 'i'] {
         metrics(c);
@@ -159,6 +176,45 @@ fn keeps_glyphs_until_the_oldest_must_go() {
     assert_eq!(decodes(), 4, "'i', the newest, survives making room for 'x'");
     metrics('l');
     assert_eq!(decodes(), 5, "'l', the oldest, was evicted");
+    for c in ['o', 'x', 'l', 'o'] {
+        metrics(c);
+    }
+    assert_eq!(decodes(), 6, "'o' takes the end of the arena once 'i' is evicted from it");
+    metrics('S');
+    metrics('S');
+    assert_eq!(decodes(), 7, "'S', which leaves room for no other, is kept");
+}
+
+/// The table of hints has 128 slots, so these take turns in one.
+#[test]
+fn glyphs_that_share_a_hint_are_both_found() {
+    let mut words = vec![0u32; 1_000];
+    let cached = Cached::new(Counting::new(), &mut words);
+    for index in [37, 37 + 128, 37, 37 + 128] {
+        cached.metrics_indexed(index, 20.0);
+    }
+    assert_eq!(cached.font().decodes(), 2);
+}
+
+/// Two threads that miss the same glyph at once decode it twice and store it once.
+#[test]
+fn a_glyph_missed_twice_at_once_is_stored_once() {
+    let eager = Font::from_bytes(ROBOTO, settings()).unwrap();
+    let mut words = vec![0u32; words_for(&eager, 'l') + words_for(&eager, 'o')];
+    let font = Counting {
+        meet: Some(Barrier::new(2)),
+        ..Counting::new()
+    };
+    let cached = Cached::new(font, &mut words);
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| cached.metrics('l', 20.0));
+        }
+    });
+    assert_eq!(cached.font().decodes(), 2);
+    cached.metrics('o', 20.0);
+    cached.metrics('l', 20.0);
+    assert_eq!(cached.font().decodes(), 3, "a second 'l' would leave no room for 'o' beside it");
 }
 
 /// A glyph being read is pinned: a miss that would have to evict it is drawn without being kept,
@@ -166,17 +222,9 @@ fn keeps_glyphs_until_the_oldest_must_go() {
 #[test]
 fn pinned_glyphs_are_not_evicted() {
     let eager = Font::from_bytes(ROBOTO, settings()).unwrap();
-    let words_for = |c: char| {
-        let g = &eager.internal_glyph_slice()[eager.lookup_glyph_index(c) as usize];
-        10 + g.contours().len() + 2 * g.points().len()
-    };
-    let font = Counting {
-        font: LazyFont::from_bytes(ROBOTO, settings()).unwrap(),
-        decodes: AtomicUsize::new(0),
-    };
-    let mut words = vec![0u32; words_for('l') + words_for('o')];
-    let cached = Cached::new(font, &mut words);
-    let decodes = || cached.font().decodes.load(Ordering::Relaxed);
+    let mut words = vec![0u32; words_for(&eager, 'l') + words_for(&eager, 'o')];
+    let cached = Cached::new(Counting::new(), &mut words);
+    let decodes = || cached.font().decodes();
     cached.metrics('l', 20.0);
     cached.metrics('o', 20.0);
     assert_eq!(decodes(), 2);

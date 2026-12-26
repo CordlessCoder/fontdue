@@ -1,7 +1,7 @@
 pub use crate::unicode::CharacterData;
 
-use crate::FontRepr;
 use crate::unicode::{LINEBREAK_NONE, LinebreakData, Linebreaker};
+use crate::{FontRepr, LineMetrics};
 use crate::{
     Metrics,
     platform::{ceil, floor},
@@ -123,7 +123,10 @@ impl Hash for GlyphRasterConfig {
 
 impl PartialEq for GlyphRasterConfig {
     fn eq(&self, other: &Self) -> bool {
-        self.glyph_index == other.glyph_index && self.px == other.px && self.font_hash == other.font_hash
+        // By bits, as it is hashed: 0.0 equals -0.0, and NaN does not equal itself.
+        self.glyph_index == other.glyph_index
+            && self.px.to_bits() == other.px.to_bits()
+            && self.font_hash == other.font_hash
     }
 }
 
@@ -195,7 +198,7 @@ impl<'a, U: Copy + Clone> TextStyle<'a, U> {
 }
 
 /// Metrics about a positioned line.
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, Default)]
 pub struct LinePosition {
     /// The y coordinate of the baseline of this line, in pixels.
     pub baseline_y: f32,
@@ -223,19 +226,13 @@ pub struct LinePosition {
     tracking_x: f32,
 }
 
-impl Default for LinePosition {
-    fn default() -> Self {
-        LinePosition {
-            baseline_y: 0.0,
-            padding: 0.0,
-            max_ascent: 0.0,
-            min_descent: 0.0,
-            max_line_gap: 0.0,
-            max_new_line_size: 0.0,
-            glyph_start: 0,
-            glyph_end: 0,
-            tracking_x: 0.0,
-        }
+impl LinePosition {
+    /// Makes room for text of a style with these line metrics.
+    fn include(&mut self, metrics: &LineMetrics) {
+        self.max_ascent = self.max_ascent.max(ceil(metrics.ascent));
+        self.min_descent = self.min_descent.min(ceil(metrics.descent));
+        self.max_line_gap = self.max_line_gap.max(ceil(metrics.line_gap));
+        self.max_new_line_size = self.max_new_line_size.max(ceil(metrics.new_line_size));
     }
 }
 
@@ -285,14 +282,6 @@ pub struct Layout<U: Copy + Clone = ()> {
     line_metrics: Vec<LinePosition>,
     /// The x position the next glyph starts at.
     current_pos: f32,
-    /// The ceil(ascent) of the current style.
-    current_ascent: f32,
-    /// The ceil(descent) of the current style.
-    current_descent: f32,
-    /// The ceil(line_gap) of the current style.
-    current_line_gap: f32,
-    /// The ceil(new_line_size) of the current style.
-    current_new_line: f32,
     /// The x position the current line starts at.
     start_pos: f32,
 
@@ -324,10 +313,6 @@ impl<'a, U: Copy + Clone> Layout<U> {
             linebreak_pos: 0.0,
             linebreak_idx: 0,
             current_pos: 0.0,
-            current_ascent: 0.0,
-            current_descent: 0.0,
-            current_line_gap: 0.0,
-            current_new_line: 0.0,
             start_pos: 0.0,
             height: 0.0,
             settings,
@@ -382,10 +367,6 @@ impl<'a, U: Copy + Clone> Layout<U> {
         self.linebreak_pos = 0.0;
         self.linebreak_idx = 0;
         self.current_pos = 0.0;
-        self.current_ascent = 0.0;
-        self.current_descent = 0.0;
-        self.current_line_gap = 0.0;
-        self.current_new_line = 0.0;
         self.start_pos = 0.0;
         self.height = 0.0;
     }
@@ -424,25 +405,9 @@ impl<'a, U: Copy + Clone> Layout<U> {
 
         let font = fonts[style.font_index];
 
-        if let Some(metrics) = font.horizontal_line_metrics(style.px) {
-            self.current_ascent = ceil(metrics.ascent);
-            self.current_new_line = ceil(metrics.new_line_size);
-            self.current_descent = ceil(metrics.descent);
-            self.current_line_gap = ceil(metrics.line_gap);
-            if let Some(line) = self.line_metrics.last_mut() {
-                if self.current_ascent > line.max_ascent {
-                    line.max_ascent = self.current_ascent;
-                }
-                if self.current_descent < line.min_descent {
-                    line.min_descent = self.current_descent;
-                }
-                if self.current_line_gap > line.max_line_gap {
-                    line.max_line_gap = self.current_line_gap;
-                }
-                if self.current_new_line > line.max_new_line_size {
-                    line.max_new_line_size = self.current_new_line;
-                }
-            }
+        let line_metrics = font.horizontal_line_metrics(style.px);
+        if let (Some(line), Some(metrics)) = (self.line_metrics.last_mut(), &line_metrics) {
+            line.include(metrics);
         }
 
         for (prev_byte_offset, character) in style.text.char_indices() {
@@ -462,8 +427,14 @@ impl<'a, U: Copy + Clone> Layout<U> {
                 self.linebreak_idx = self.glyphs.len().saturating_sub(1); // Mark the previous glyph
             }
 
-            // Perform a linebreak
-            if linebreak.is_hard() || (self.current_pos - self.start_pos + advance > self.max_width) {
+            // Perform a linebreak. A word carried down can be wider than a line itself, and then breaks
+            // again, before this glyph. A glyph wider than a line overflows it: no break would help.
+            let mut hard = linebreak.is_hard();
+            while hard
+                || (self.current_pos > self.start_pos
+                    && self.current_pos - self.start_pos + advance > self.max_width)
+            {
+                hard = false;
                 self.linebreak_prev = LINEBREAK_NONE;
                 let mut next_glyph_start = self.glyphs().len();
                 if let Some(line) = self.line_metrics.last_mut() {
@@ -472,24 +443,38 @@ impl<'a, U: Copy + Clone> Layout<U> {
                     self.height += line.max_new_line_size * self.line_height;
                     next_glyph_start = self.linebreak_idx + 1;
                 }
-                self.line_metrics.push(LinePosition {
-                    baseline_y: 0.0,
-                    padding: 0.0,
-                    max_ascent: self.current_ascent,
-                    min_descent: self.current_descent,
-                    max_line_gap: self.current_line_gap,
-                    max_new_line_size: self.current_new_line,
+                let mut line = LinePosition {
                     glyph_start: next_glyph_start,
-                    glyph_end: 0,
                     tracking_x: self.linebreak_pos,
-                });
+                    ..LinePosition::default()
+                };
+                line_metrics.iter().for_each(|metrics| line.include(metrics));
+                // The glyphs carried down may be of earlier styles.
+                let mut last = None;
+                for GlyphPosition {
+                    font_index,
+                    key,
+                    ..
+                } in self.glyphs.iter().skip(next_glyph_start)
+                {
+                    if last != Some((*font_index, key.px)) {
+                        last = Some((*font_index, key.px));
+                        fonts[*font_index]
+                            .horizontal_line_metrics(key.px)
+                            .iter()
+                            .for_each(|m| line.include(m));
+                    }
+                }
+                self.line_metrics.push(line);
                 self.start_pos = self.linebreak_pos;
+                self.linebreak_pos = self.current_pos;
+                self.linebreak_idx = self.glyphs.len().saturating_sub(1);
             }
 
             let y = if self.flip {
-                floor(-metrics.bounds.height - metrics.bounds.ymin) // PositiveYDown
+                -(metrics.ymin + metrics.height as i32) // PositiveYDown
             } else {
-                floor(metrics.bounds.ymin) // PositiveYUp
+                metrics.ymin // PositiveYUp
             };
 
             self.glyphs.push(GlyphPosition {
@@ -501,8 +486,8 @@ impl<'a, U: Copy + Clone> Layout<U> {
                 font_index: style.font_index,
                 parent: character,
                 byte_offset: prev_byte_offset,
-                x: floor(self.current_pos + metrics.bounds.xmin),
-                y,
+                x: self.current_pos + metrics.xmin as f32,
+                y: y as f32,
                 width: metrics.width,
                 height: metrics.height,
                 char_data,

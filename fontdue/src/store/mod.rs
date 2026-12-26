@@ -144,25 +144,14 @@ impl StepTable<'_> {
 /// Bit positions wrap at 2^32 on corrupt input rather than panicking. The checked walk and the
 /// trusted decode compute the same wrapped positions, so the trusted reads are exactly the ones
 /// the walk checked.
-pub trait Mode: sealed::Sealed {
-    #[doc(hidden)]
+trait Mode {
     const TRUSTED: bool;
-    #[doc(hidden)]
     fn word(&self, words: &[u32], i: usize) -> u32;
-    #[doc(hidden)]
     fn require(&self, ok: bool);
-    #[doc(hidden)]
     fn failed(&self) -> bool;
 }
 
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for super::Checked {}
-    impl Sealed for super::Trusted {}
-    impl<M: Sealed> Sealed for &M {}
-}
-
-pub struct Checked(core::cell::Cell<bool>);
+struct Checked(core::cell::Cell<bool>);
 
 impl Mode for Checked {
     const TRUSTED: bool = false;
@@ -189,8 +178,7 @@ impl Mode for Checked {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Trusted;
+struct Trusted;
 
 impl Mode for Trusted {
     const TRUSTED: bool = true;
@@ -212,25 +200,6 @@ impl Mode for Trusted {
     #[inline(always)]
     fn failed(&self) -> bool {
         false
-    }
-}
-
-impl<M: Mode> Mode for &M {
-    const TRUSTED: bool = M::TRUSTED;
-
-    #[inline(always)]
-    fn word(&self, words: &[u32], i: usize) -> u32 {
-        (**self).word(words, i)
-    }
-
-    #[inline(always)]
-    fn require(&self, ok: bool) {
-        (**self).require(ok)
-    }
-
-    #[inline(always)]
-    fn failed(&self) -> bool {
-        (**self).failed()
     }
 }
 
@@ -428,10 +397,10 @@ impl<'a> Store<'a> {
     /// [`lines`]: Store::lines
     pub fn new(data: &'a [u8]) -> Result<Self, Error> {
         let store = Self::parse(data)?;
-        let mode = Checked(core::cell::Cell::new(false));
         for g in 0..store.glyph_count {
-            for _ in store.points_in(&mode, g) {}
-            if mode.failed() {
+            let mut decoder = store.decoder(Checked(core::cell::Cell::new(false)), g);
+            while decoder.next().is_some() {}
+            if decoder.mode.failed() {
                 return Err(Error::Corrupt);
             }
         }
@@ -627,12 +596,12 @@ impl<'a> Store<'a> {
     /// The glyph's outline: each contour's first point, then the rest of its points in order. A
     /// glyph index past the end yields nothing.
     #[inline]
-    pub fn points(&self, glyph: u16) -> Points<'_, 'a, Trusted> {
-        self.points_in(Trusted, glyph)
+    pub fn points(&self, glyph: u16) -> Points<'_, 'a> {
+        Points(self.decoder(Trusted, glyph))
     }
 
     #[inline(always)]
-    fn points_in<M: Mode>(&self, mode: M, glyph: u16) -> Points<'_, 'a, M> {
+    fn decoder<M: Mode>(&self, mode: M, glyph: u16) -> Decoder<'_, 'a, M> {
         let (placements, record) = match self.glyphs.get(GLYPH_WORDS * glyph as usize) {
             Some(&w) if glyph < self.glyph_count => (w >> GLYPH_SHIFT, w & ((1 << GLYPH_SHIFT) - 1)),
             _ => (0, 0),
@@ -643,7 +612,7 @@ impl<'a> Store<'a> {
         } else {
             self.record(glyph)[2]
         };
-        Points {
+        Decoder {
             store: self,
             mode,
             width: size & 0xffff,
@@ -684,7 +653,7 @@ unsafe impl crate::OutlineSource for Store<'_> {
 // SAFETY: `points` yields exactly what `visit` passes.
 unsafe impl crate::PathSource for Store<'_> {
     type Points<'s>
-        = Points<'s, 's, Trusted>
+        = Points<'s, 's>
     where
         Self: 's;
 
@@ -694,9 +663,20 @@ unsafe impl crate::PathSource for Store<'_> {
     }
 }
 
-/// Streaming iterator over one glyph's outline. Its state is two bit positions and the current
-/// point in grid units.
-pub struct Points<'s, 'a, M> {
+/// One glyph's outline, decoded a point at a time.
+pub struct Points<'s, 'a>(Decoder<'s, 'a, Trusted>);
+
+impl Iterator for Points<'_, '_> {
+    type Item = crate::PathEvent;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<crate::PathEvent> {
+        self.0.next()
+    }
+}
+
+/// Two bit positions and the current point in grid units.
+struct Decoder<'s, 'a, M> {
     store: &'s Store<'a>,
     mode: M,
     /// The glyph's size in grid units, which the checked walk holds every point to.
@@ -710,9 +690,7 @@ pub struct Points<'s, 'a, M> {
     y: i32,
 }
 
-impl<M: Mode> Iterator for Points<'_, '_, M> {
-    type Item = crate::PathEvent;
-
+impl<M: Mode> Decoder<'_, '_, M> {
     #[inline(always)]
     fn next(&mut self) -> Option<crate::PathEvent> {
         let s = self.store;

@@ -21,13 +21,7 @@ fn record_local_baseline(font: &Font, name: &str, character_index: u16, size: f3
         // No glyph rendered, assert file does not exist on disk
         if Path::new(&reference_path).exists() {
             fs::create_dir_all(Path::new(&local_path).parent()?).ok();
-            return fs::write(
-                Path::new(&reference_path)
-                    .parent()?
-                    .join(format!("{}.delete", Path::new(&reference_path).file_stem()?.to_str()?)),
-                [],
-            )
-            .ok();
+            return fs::write(Path::new(&local_path).with_extension("delete"), []).ok();
         }
         return None;
     }

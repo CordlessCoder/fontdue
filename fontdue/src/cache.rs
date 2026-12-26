@@ -146,13 +146,13 @@ impl<'c, F: FontRepr> Cached<'c, F> {
             };
             self.pin(at).then_some(at)
         });
-        match stored {
-            Some(at) => {
-                let _pin = Pin(self, at);
-                f(&self.record(at))
-            }
-            None => f(&decoded.glyph()),
-        }
+        let Some(at) = stored else {
+            return f(&decoded.glyph());
+        };
+        // The arena has the glyph now, and `f` may need the heap to draw it.
+        drop(decoded);
+        let _pin = Pin(self, at);
+        f(&self.record(at))
     }
 
     /// The wrapped font's glyph, copied out.

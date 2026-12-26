@@ -1,9 +1,9 @@
 //! A cache of decoded glyphs that wraps any font.
 
-use crate::font::{LineMetrics, Metrics, metrics_raw};
+use crate::font::LineMetrics;
+use crate::fontrepr::with_glyph;
 use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathGlyph};
-use crate::raster::{Bitmap, Raster};
-use crate::{Columns, FontRepr, OutlineBounds, Transform, TransformedMetrics};
+use crate::{FontRepr, OutlineBounds};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::marker::PhantomData;
@@ -157,8 +157,7 @@ impl<'c, F: FontRepr> Cached<'c, F> {
 
     /// The wrapped font's glyph, copied out.
     fn decode(&self, index: u16) -> Decoded {
-        let mut decoded = None;
-        self.font.with_glyph_at_index(index, &mut |glyph| {
+        with_glyph(&self.font, index, |glyph| {
             let (mut points, mut contours) = (Vec::new(), Vec::new());
             glyph.visit(|event| match event {
                 PathEvent::MoveTo(p) => {
@@ -178,13 +177,12 @@ impl<'c, F: FontRepr> Cached<'c, F> {
             if !points.is_empty() {
                 contours.push(points.len() as u32);
             }
-            decoded = Some(Decoded {
+            Decoded {
                 info: glyph.info(),
                 points,
                 contours,
-            });
-        });
-        decoded.expect("with_glyph_at_index calls its closure")
+            }
+        })
     }
 
     #[inline]
@@ -399,60 +397,5 @@ impl<F: FontRepr> FontRepr for Cached<'_, F> {
 
     fn with_glyph_at_index(&self, index: u16, f: &mut dyn FnMut(&GlyphRef<'_>)) {
         self.with_entry(index, |g| f(g))
-    }
-
-    fn metrics_indexed(&self, index: u16, px: f32) -> Metrics {
-        let scale = self.scale_factor(px);
-        metrics_raw(scale, &self.with_entry(index, |g| g.info())).0
-    }
-
-    fn rasterize_indexed<'r>(
-        &self,
-        canvas: &'r mut Raster<'_>,
-        index: u16,
-        px: f32,
-    ) -> (Metrics, Bitmap<'r>) {
-        self.upright(canvas, index, px, Columns::Pixel)
-    }
-
-    fn rasterize_indexed_subpixel<'r>(
-        &self,
-        canvas: &'r mut Raster<'_>,
-        index: u16,
-        px: f32,
-    ) -> (Metrics, Bitmap<'r>) {
-        self.upright(canvas, index, px, Columns::Subpixel)
-    }
-
-    fn rasterize_indexed_transformed<'r>(
-        &self,
-        canvas: &'r mut Raster<'_>,
-        index: u16,
-        px: f32,
-        transform: Transform,
-        pen: (f32, f32),
-    ) -> (TransformedMetrics, Bitmap<'r>) {
-        if px == 0.0 {
-            canvas.resize(0, 0);
-            return (TransformedMetrics::default(), canvas.coverage());
-        }
-        let scale = self.scale_factor(px);
-        let metrics =
-            self.with_entry(index, |g| crate::rasterize_transformed(canvas, g, scale, transform, pen));
-        (metrics, canvas.coverage())
-    }
-}
-
-impl<F: FontRepr> Cached<'_, F> {
-    fn upright<'r>(
-        &self,
-        canvas: &'r mut Raster<'_>,
-        index: u16,
-        px: f32,
-        columns: Columns,
-    ) -> (Metrics, Bitmap<'r>) {
-        let scale = self.scale_factor(px);
-        let metrics = self.with_entry(index, |g| crate::rasterize_inner(canvas, g, scale, columns));
-        (metrics, canvas.coverage())
     }
 }

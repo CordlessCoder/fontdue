@@ -1,12 +1,9 @@
 //! A font read from its TTF bytes on demand, keeping nothing per glyph.
 
-use crate::font::{
-    LineMetrics, Metrics, character_subtables, convert_error, convert_name, metrics_raw, outline_glyph,
-};
-use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent, PathGlyph, each_contour};
-use crate::raster::{Bitmap, Raster};
+use crate::font::{LineMetrics, character_subtables, convert_error, convert_name, outline_glyph};
+use crate::outline::{GlyphRef, OutlineInfo, OutlineSource, PathEvent};
 use crate::table::horizontal_kerning;
-use crate::{Columns, FontRepr, FontResult, FontSettings, Glyph, Transform, TransformedMetrics};
+use crate::{FontRepr, FontResult, FontSettings, Glyph};
 use alloc::string::String;
 use ttf_parser::kern::Subtable;
 use ttf_parser::{Face, GlyphId};
@@ -69,17 +66,11 @@ impl<'a> LazyFont<'a> {
 // face does not change, so the same glyph outlines to the same bounds every time.
 unsafe impl OutlineSource for LazyFont<'_> {
     fn info(&self, glyph: u16) -> OutlineInfo {
-        PathGlyph::from_glyph(&self.glyph(glyph)).info()
+        GlyphRef::from_glyph(&self.glyph(glyph)).info()
     }
 
     fn visit(&self, glyph: u16, f: &mut dyn FnMut(PathEvent)) {
-        let glyph = self.glyph(glyph);
-        each_contour(&glyph.points, &glyph.contours, |&first, rest| {
-            f(PathEvent::MoveTo(first));
-            for &p in rest {
-                f(PathEvent::LineTo(p));
-            }
-        });
+        GlyphRef::from_glyph(&self.glyph(glyph)).visit(f)
     }
 }
 
@@ -123,7 +114,7 @@ impl FontRepr for LazyFont<'_> {
         self.face.number_of_glyphs()
     }
 
-    /// Outlines the glyph for its info, and again each time it is drawn. The `metrics` and
+    /// Outlines the glyph for its info, and again each time it is drawn, where the `metrics` and
     /// `rasterize` methods outline once per call.
     fn get_glyph_at_index(&self, index: u16) -> GlyphRef<'_> {
         GlyphRef::from_source(self, index)
@@ -132,59 +123,4 @@ impl FontRepr for LazyFont<'_> {
     fn with_glyph_at_index(&self, index: u16, f: &mut dyn FnMut(&GlyphRef<'_>)) {
         f(&GlyphRef::from_glyph(&self.glyph(index)))
     }
-
-    fn metrics_indexed(&self, index: u16, px: f32) -> Metrics {
-        let scale = self.scale_factor(px);
-        metrics_raw(scale, &GlyphRef::from_glyph(&self.glyph(index)).info()).0
-    }
-
-    fn rasterize_indexed<'r>(
-        &self,
-        canvas: &'r mut Raster<'_>,
-        index: u16,
-        px: f32,
-    ) -> (Metrics, Bitmap<'r>) {
-        rasterize_upright(self, canvas, index, px, Columns::Pixel)
-    }
-
-    fn rasterize_indexed_subpixel<'r>(
-        &self,
-        canvas: &'r mut Raster<'_>,
-        index: u16,
-        px: f32,
-    ) -> (Metrics, Bitmap<'r>) {
-        rasterize_upright(self, canvas, index, px, Columns::Subpixel)
-    }
-
-    fn rasterize_indexed_transformed<'r>(
-        &self,
-        canvas: &'r mut Raster<'_>,
-        index: u16,
-        px: f32,
-        transform: Transform,
-        pen: (f32, f32),
-    ) -> (TransformedMetrics, Bitmap<'r>) {
-        if px == 0.0 {
-            canvas.resize(0, 0);
-            return (TransformedMetrics::default(), canvas.coverage());
-        }
-        let scale = self.scale_factor(px);
-        let glyph = self.glyph(index);
-        let metrics =
-            crate::rasterize_transformed(canvas, &GlyphRef::from_glyph(&glyph), scale, transform, pen);
-        (metrics, canvas.coverage())
-    }
-}
-
-fn rasterize_upright<'r>(
-    font: &LazyFont<'_>,
-    canvas: &'r mut Raster<'_>,
-    index: u16,
-    px: f32,
-    columns: Columns,
-) -> (Metrics, Bitmap<'r>) {
-    let scale = font.scale_factor(px);
-    let glyph = font.glyph(index);
-    let metrics = crate::rasterize_inner(canvas, &GlyphRef::from_glyph(&glyph), scale, columns);
-    (metrics, canvas.coverage())
 }

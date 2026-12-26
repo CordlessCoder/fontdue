@@ -87,9 +87,9 @@ fn renders_like_the_eager_font() {
 }
 
 /// Drawing through `get_glyph_at_index`, which visits the outline through `OutlineSource`, gives
-/// the same bytes as the overridden methods.
+/// the same bytes as `rasterize_indexed`, which draws the points of a glyph outlined once.
 #[test]
-fn dynamic_glyphs_render_like_the_overrides() {
+fn borrowed_glyphs_render_the_same() {
     let data =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/fonts/Roboto-Regular.ttf")).unwrap();
     let lazy = LazyFont::from_bytes(&data, FontSettings::default()).unwrap();

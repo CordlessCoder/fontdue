@@ -259,9 +259,9 @@ pub trait FontRepr {
         index: u16,
         px: f32,
     ) -> (Metrics, Bitmap<'r>) {
-        let glyph = &self.get_glyph_at_index(index);
         let scale = self.scale_factor(px);
-        let metrics = crate::rasterize_inner(canvas, glyph, scale, Columns::Pixel);
+        let metrics =
+            with_glyph(self, index, |glyph| crate::rasterize_inner(canvas, glyph, scale, Columns::Pixel));
         (metrics, canvas.coverage())
     }
 
@@ -287,9 +287,9 @@ pub trait FontRepr {
         index: u16,
         px: f32,
     ) -> (Metrics, Bitmap<'r>) {
-        let glyph = &self.get_glyph_at_index(index);
         let scale = self.scale_factor(px);
-        let metrics = crate::rasterize_inner(canvas, glyph, scale, Columns::Subpixel);
+        let metrics =
+            with_glyph(self, index, |glyph| crate::rasterize_inner(canvas, glyph, scale, Columns::Subpixel));
         (metrics, canvas.coverage())
     }
 
@@ -314,9 +314,10 @@ pub trait FontRepr {
             canvas.resize(0, 0);
             return (TransformedMetrics::default(), canvas.coverage());
         }
-        let glyph = &self.get_glyph_at_index(index);
         let scale = self.scale_factor(px);
-        let metrics = crate::rasterize_transformed(canvas, glyph, scale, transform, pen);
+        let metrics = with_glyph(self, index, |glyph| {
+            crate::rasterize_transformed(canvas, glyph, scale, transform, pen)
+        });
         (metrics, canvas.coverage())
     }
 
@@ -351,13 +352,26 @@ pub trait FontRepr {
     /// The bounds and advances of the glyph at `index`, without its outline.
     #[inline]
     fn glyph_info(&self, index: u16) -> OutlineInfo {
-        self.get_glyph_at_index(index).info()
+        with_glyph(self, index, |glyph| glyph.info())
     }
 
-    /// Calls `f` with the glyph at `index`, decoded once where a font decodes on demand. A cache
-    /// reads a glyph's info and outline through this.
+    /// Calls `f` once with the glyph at `index`. Measuring and drawing go through this, so a font that
+    /// decodes on demand decodes once for each, and a cache keeps what it decoded.
     #[doc(hidden)]
+    #[inline]
     fn with_glyph_at_index(&self, index: u16, f: &mut dyn FnMut(&GlyphRef<'_>)) {
         f(&self.get_glyph_at_index(index))
     }
+}
+
+/// What `f` returns for the glyph at `index`.
+#[inline(always)]
+pub(crate) fn with_glyph<R>(
+    font: &(impl FontRepr + ?Sized),
+    index: u16,
+    mut f: impl FnMut(&GlyphRef<'_>) -> R,
+) -> R {
+    let mut result = None;
+    font.with_glyph_at_index(index, &mut |glyph| result = Some(f(glyph)));
+    result.expect("with_glyph_at_index calls its closure")
 }
